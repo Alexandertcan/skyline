@@ -346,8 +346,9 @@ export function stepFlight(sim, rawDt) {
     sim.emergencyTimer = Math.max(0, sim.emergencyTimer - dt);
     if (sim.emergencyTimer <= 0) {
       sim.satisfaction = Math.max(0, sim.satisfaction - dt * 1.5);
-    } else if (sim.activeChallenge && sim.activeChallenge.type === 'medical') {
-      sim.activeChallenge.done = true;
+    }
+    if (sim.activeChallenge && sim.activeChallenge.type === 'medical') {
+      sim.activeChallenge.done = sim.emergencyTimer > 0;
     }
   }
 

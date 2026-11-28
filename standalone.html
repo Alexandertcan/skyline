@@ -3439,8 +3439,9 @@ function stepFlight(sim, rawDt) {
     sim.emergencyTimer = Math.max(0, sim.emergencyTimer - dt);
     if (sim.emergencyTimer <= 0) {
       sim.satisfaction = Math.max(0, sim.satisfaction - dt * 1.5);
-    } else if (sim.activeChallenge && sim.activeChallenge.type === 'medical') {
-      sim.activeChallenge.done = true;
+    }
+    if (sim.activeChallenge && sim.activeChallenge.type === 'medical') {
+      sim.activeChallenge.done = sim.emergencyTimer > 0;
     }
   }
 
@@ -6646,16 +6647,19 @@ function syncFlightControlsUI() {
     if (sim.activeChallenge) {
       chEl.classList.remove('hidden');
       const ch = sim.activeChallenge;
+      const bonusStr = Number(ch.bonus || 0).toLocaleString();
       let statusTxt = '';
-      if (ch.completed) {
-        statusTxt = `✓ +$${ch.reward.toLocaleString()}`;
-      } else if (ch.id === 'atc_corridor') {
-        statusTxt = `${Math.floor(ch.progress)}/${ch.targetSec}s`;
+      let isDone = Boolean(ch.done);
+      if (ch.type === 'atc_corridor') {
+        statusTxt = ch.done ? `✓ +$${bonusStr}` : `${Math.floor(ch.progress || 0)}/20s`;
+      } else if (ch.type === 'medical') {
+        isDone = sim.emergencyTimer > 0 && ch.done;
+        statusTxt = sim.emergencyTimer > 0 ? `剩余 ${Math.ceil(sim.emergencyTimer)}s · +$${bonusStr}` : '已超时';
       } else {
-        statusTxt = `奖励 +$${ch.reward.toLocaleString()}`;
+        statusTxt = ch.done ? `安全着陆 +$${bonusStr}` : `奖励 +$${bonusStr}`;
       }
       chEl.textContent = `🎯 ${ch.title} · ${statusTxt}`;
-      chEl.classList.toggle('done', Boolean(ch.completed));
+      chEl.classList.toggle('done', isDone);
     } else {
       chEl.classList.add('hidden');
     }
@@ -7224,48 +7228,52 @@ const flightCanvases = {
 };
 
 function tick(now) {
-  const dt = Math.min(0.1, (now - lastTick) / 1000);
-  lastTick = now;
+  try {
+    const dt = Math.min(0.1, (now - lastTick) / 1000);
+    lastTick = now;
 
-  // Passive auto-route income tick
-  let autoEarned = false;
-  for (const plane of state.fleet) {
-    if (plane.autoRoute) {
-      plane.autoRoute.timer += dt;
-      if (plane.autoRoute.timer >= 20) {
-        plane.autoRoute.timer = 0;
-        const m = AIRCRAFT_MODELS[plane.modelId];
-        const profit = Math.round(m.seats * 0.65 * m.baseTicketPrice * 0.25);
-        state.cash += profit;
-        plane.flights += 1;
-        plane.passengersCarried += Math.round(m.seats * 0.65);
-        autoEarned = true;
+    // Passive auto-route income tick
+    let autoEarned = false;
+    for (const plane of state.fleet) {
+      if (plane.autoRoute) {
+        plane.autoRoute.timer += dt;
+        if (plane.autoRoute.timer >= 20) {
+          plane.autoRoute.timer = 0;
+          const m = AIRCRAFT_MODELS[plane.modelId];
+          const profit = Math.round(m.seats * 0.65 * m.baseTicketPrice * 0.25);
+          state.cash += profit;
+          plane.flights += 1;
+          plane.passengersCarried += Math.round(m.seats * 0.65);
+          autoEarned = true;
+        }
       }
     }
-  }
-  if (autoEarned) {
-    saveState(state);
-    if (currentScreen === 'ops') refreshOps();
-  }
-
-  if (currentScreen === 'workshop' && activeWorkshopPlaneUid) {
-    const plane = getPlane(activeWorkshopPlaneUid);
-    if (plane) {
-      renderWorkshopCanvas(plane, AIRCRAFT_MODELS[plane.modelId], repairAnim, document.getElementById('workshop-canvas'));
+    if (autoEarned) {
+      saveState(state);
+      if (currentScreen === 'ops') refreshOps();
     }
-  }
 
-  if (currentScreen === 'flight' && activeFlight) {
-    stepFlight(activeFlight, dt);
-    renderFlightFrame(activeFlight, flightCanvases);
-    syncFlightControlsUI();
-
-    if (
-      (activeFlight.phase === 'landed') ||
-      (activeFlight.phase === 'crashed' && activeFlight.crashTimer > 1.8)
-    ) {
-      handleFlightEnd(activeFlight);
+    if (currentScreen === 'workshop' && activeWorkshopPlaneUid) {
+      const plane = getPlane(activeWorkshopPlaneUid);
+      if (plane) {
+        renderWorkshopCanvas(plane, AIRCRAFT_MODELS[plane.modelId], repairAnim, document.getElementById('workshop-canvas'));
+      }
     }
+
+    if (currentScreen === 'flight' && activeFlight) {
+      stepFlight(activeFlight, dt);
+      renderFlightFrame(activeFlight, flightCanvases);
+      syncFlightControlsUI();
+
+      if (
+        (activeFlight.phase === 'landed') ||
+        (activeFlight.phase === 'crashed' && activeFlight.crashTimer > 1.8)
+      ) {
+        handleFlightEnd(activeFlight);
+      }
+    }
+  } catch (err) {
+    console.error('Flight loop error:', err);
   }
 
   requestAnimationFrame(tick);
