@@ -7229,7 +7229,7 @@ const flightCanvases = {
 
 function tick(now) {
   try {
-    const dt = Math.min(0.1, (now - lastTick) / 1000);
+    const dt = Math.max(0, Math.min(0.1, (now - lastTick) / 1000));
     lastTick = now;
 
     // Passive auto-route income tick

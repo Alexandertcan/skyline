@@ -1,6 +1,6 @@
 // 2D Flight Simulation Physics, Events, Weather, and Settlement Logic
 
-import { sound } from './audio.js';
+import { sound } from './audio.js?v=20261128c';
 
 export function createFlightSession({ plane, model, origin, dest, flightConfig, hiredCrew, mission, settings }) {
   const distKm = flightConfig.distanceKm;

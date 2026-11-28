@@ -1,6 +1,6 @@
 // High-DPI Canvas Renderers: 5 Themes, Detailed Aircraft Modeling, HiDPI Cabin, Instruments, Radar, and Workshop
 
-import { getRemainingKm } from './physics.js';
+import { getRemainingKm } from './physics.js?v=20261128c';
 
 function ensureHiDPI(canvas, logicalW, logicalH) {
   const dpr = Math.max(2, window.devicePixelRatio || 1);

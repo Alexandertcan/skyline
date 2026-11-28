@@ -8,9 +8,9 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js';
-import { sound } from './audio.js';
-import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js';
+} from './data.js?v=20261128c';
+import { sound } from './audio.js?v=20261128c';
+import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261128c';
 import {
   computeFlightSettlement,
   computeGlideSlopeDots,
@@ -20,8 +20,8 @@ import {
   showRadio,
   startEngines,
   stepFlight
-} from './physics.js';
-import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js';
+} from './physics.js?v=20261128c';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261128c';
 import {
   closeModal,
   openBankModal,
@@ -36,7 +36,7 @@ import {
   openWelfareModal,
   renderOpsCenter,
   showModal
-} from './ui.js';
+} from './ui.js?v=20261128c';
 
 let state = loadState();
 let currentScreen = 'ops';
@@ -1122,7 +1122,7 @@ const flightCanvases = {
 
 function tick(now) {
   try {
-    const dt = Math.min(0.1, (now - lastTick) / 1000);
+    const dt = Math.max(0, Math.min(0.1, (now - lastTick) / 1000));
     lastTick = now;
 
     // Passive auto-route income tick
