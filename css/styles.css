@@ -100,6 +100,8 @@ html, body {
 .btn-blue-pill { background: #2c67b1; border-bottom: 3px solid #1b4375; }
 .btn-slate-pill { background: #5a6d85; border-bottom: 3px solid #3f4e61; }
 .btn-warm-pill { background: #e89b6e; color: #fff; border-bottom: 3px solid #b56c41; }
+.btn-sound-pill { background: #0f766e; border-bottom: 3px solid #115e59; }
+.btn-back-home { background: #ffffff; color: #1e293b; border-bottom: 3px solid #cbd5e1; }
 
 .red-dot {
   position: absolute;
@@ -586,8 +588,27 @@ html, body {
   padding: 0 18px;
   z-index: 5;
 }
+.workshop-header-left { display: flex; align-items: center; gap: 14px; }
 .workshop-title { font-size: 20px; font-weight: 900; }
 .workshop-header-right { display: flex; align-items: center; gap: 14px; }
+
+.workshop-return-fab {
+  position: absolute;
+  left: 18px;
+  bottom: 20px;
+  z-index: 8;
+  border: none;
+  border-radius: 12px;
+  padding: 11px 20px;
+  font-size: 15px;
+  font-weight: 900;
+  color: #0f172a;
+  background: #ffffff;
+  border-bottom: 4px solid #cbd5e1;
+  box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+  cursor: pointer;
+}
+.workshop-return-fab:hover { filter: brightness(0.96); }
 
 .workshop-main {
   position: relative;

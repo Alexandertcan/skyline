@@ -661,3 +661,106 @@ export function openGameMenuModal({ inFlight = false, onResume, onAbortFlight, o
     onResetSave();
   };
 }
+
+export function openSoundModal(sound, onChanged, onClose) {
+  function render() {
+    const modeCard = (id, icon, title, desc) => {
+      const active = sound.mode === id;
+      return `
+        <button type="button" data-sound-mode="${id}" style="text-align:left;padding:12px 14px;border-radius:12px;border:2px solid ${active ? '#0f766e' : '#cbd5e1'};background:${active ? '#ccfbf1' : '#fff'};cursor:pointer;display:flex;flex-direction:column;gap:4px;">
+          <strong style="font-size:15px;color:#0f172a;">${icon} ${title} ${active ? '✓' : ''}</strong>
+          <span style="font-size:12px;color:#475569;font-weight:600;">${desc}</span>
+        </button>
+      `;
+    };
+
+    const layerRow = (key, label, desc) => `
+      <label style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;cursor:pointer;">
+        <div>
+          <div style="font-size:13px;font-weight:800;color:#0f172a;">${label}</div>
+          <div style="font-size:11px;color:#64748b;font-weight:600;">${desc}</div>
+        </div>
+        <input type="checkbox" data-sound-layer="${key}" ${sound.layers[key] ? 'checked' : ''} style="width:18px;height:18px;accent-color:#0f766e;" />
+      </label>
+    `;
+
+    const c = showModal(`
+      <div class="modal-header teal">
+        <span>🎧 飞行音效包与声学设置</span>
+        <button class="btn-pill btn-slate-pill" id="btn-close-modal" type="button">完成</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;">
+          ${modeCard('realistic', '✈', '真实驾驶舱音效', '含 GPWS 语音 (Terrain Pull Up / 报高)、气流湍流、喷气双涵道引擎、起落架液压、接地胎鸣与无线电静噪')}
+          ${modeCard('arcade', '🎵', '经典合成音效', '轻量电子提示音与基础引擎声，适合安静环境')}
+          ${modeCard('muted', '🔇', '静音模式', '关闭所有游戏语音与环境音效')}
+        </div>
+
+        ${
+          sound.mode === 'realistic'
+            ? `
+          <div>
+            <div style="font-size:13px;font-weight:900;color:#1e3a5f;margin-bottom:8px;">独立音轨开关</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              ${layerRow('gpws', 'GPWS 语音与近地警报', 'Terrain Pull Up、Sink Rate、Stall 振杆、五百至十英尺报高')}
+              ${layerRow('airflow', '气流风噪与气象环境', '高空风啸、湍流颠簸轰鸣、雷暴雷声、挡风玻璃雨声')}
+              ${layerRow('engine', '涡扇引擎与机械作动', '点火盘车啸叫、喷气轰鸣、起落架液压、襟翼与接地轮胎声')}
+              ${layerRow('cabin', '客舱提示与无线电', '安全带/供餐客舱叮咚、塔台/副驾驶 VHF 无线电静噪')}
+            </div>
+          </div>
+        `
+            : ''
+        }
+
+        <div style="background:#f1f5f9;padding:12px;border-radius:12px;">
+          <div style="font-size:13px;font-weight:900;color:#1e3a5f;margin-bottom:8px;">🔊 音效试听</div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button class="btn-pill btn-blue-pill" id="btn-test-gpws" type="button">⚠ Terrain! Pull Up!</button>
+            <button class="btn-pill btn-blue-pill" id="btn-test-stall" type="button">🚨 失速振杆 Stall</button>
+            <button class="btn-pill btn-blue-pill" id="btn-test-engine" type="button">🔥 引擎启动啸叫</button>
+            <button class="btn-pill btn-blue-pill" id="btn-test-thunder" type="button">⛈ 雷暴与气流</button>
+            <button class="btn-pill btn-blue-pill" id="btn-test-gear" type="button">🛞 起落架/接地摩擦</button>
+            <button class="btn-pill btn-blue-pill" id="btn-test-cabin" type="button">🔔 客舱叮咚 & 无线电</button>
+          </div>
+        </div>
+      </div>
+    `);
+
+    c.querySelector('#btn-close-modal').onclick = () => {
+      closeModal();
+      if (onClose) onClose();
+    };
+
+    c.querySelectorAll('[data-sound-mode]').forEach(btn => {
+      btn.onclick = () => {
+        sound.setMode(btn.dataset.soundMode);
+        if (sound.enabled) sound.playClick();
+        if (onChanged) onChanged();
+        render();
+      };
+    });
+
+    c.querySelectorAll('[data-sound-layer]').forEach(cb => {
+      cb.onchange = () => {
+        sound.setLayer(cb.dataset.soundLayer, cb.checked);
+        sound.playClick();
+        if (onChanged) onChanged();
+      };
+    });
+
+    c.querySelector('#btn-test-gpws').onclick = () => sound.playTerrainPullUp();
+    c.querySelector('#btn-test-stall').onclick = () => sound.playStallAlert();
+    c.querySelector('#btn-test-engine').onclick = () => sound.playEngineSpoolUp();
+    c.querySelector('#btn-test-thunder').onclick = () => sound.playThunder();
+    c.querySelector('#btn-test-gear').onclick = () => {
+      sound.playGearHydraulic();
+      setTimeout(() => sound.playTouchdownChirp(), 550);
+    };
+    c.querySelector('#btn-test-cabin').onclick = () => {
+      sound.playRadioSquelch();
+      setTimeout(() => sound.playChime(), 160);
+    };
+  }
+
+  render();
+}

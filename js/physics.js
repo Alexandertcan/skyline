@@ -132,6 +132,10 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
     smokeParticles: [],
     fireParticles: [],
 
+    // Radio & GPWS Callout trackers
+    calloutMarks: { 500: false, 300: false, 200: false, 100: false, 50: false, 30: false, 20: false, 10: false, retard: false },
+    terrainWarnCooldown: 0,
+
     // UI Radio Banner
     radioText: '',
     radioTimer: 0,
@@ -143,6 +147,7 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
 export function showRadio(sim, text, duration = 4.2) {
   sim.radioText = text;
   sim.radioTimer = duration;
+  sound.playRadioSquelch();
 }
 
 export function showWarning(sim, text, duration = 1.8) {
@@ -251,6 +256,7 @@ export function stepFlight(sim, rawDt) {
 
   if (sim.inStorm && Math.random() < dt * 0.7) {
     sim.lightningAlpha = 0.85;
+    sound.playThunder();
   }
 
   // Emergency event (medical emergency once mid-flight)
@@ -363,7 +369,7 @@ export function stepFlight(sim, rawDt) {
       sim.stallWarnCooldown -= rawDt;
       if (sim.stallWarnCooldown <= 0) {
         showWarning(sim, '失速!', 1.2);
-        sound.playWarning();
+        sound.playStallAlert();
         sim.stallWarnCooldown = 1.4;
       }
     }
@@ -383,7 +389,7 @@ export function stepFlight(sim, rawDt) {
     sim.overspeedWarnCooldown -= rawDt;
     if (sim.overspeedWarnCooldown <= 0) {
       showWarning(sim, sim.gearDown || sim.flapsOn ? '襟翼/起落架超速! 请收起' : '超速!', 1.3);
-      sound.playWarning();
+      sound.playOverspeedClacker();
       sim.overspeedWarnCooldown = 1.8;
     }
   }
@@ -403,8 +409,15 @@ export function stepFlight(sim, rawDt) {
 
   const remKm = getRemainingKm(sim);
 
-  // Audio engine update
-  sound.updateEngine(sim.thrust, sim.airspeed);
+  // Audio ambience & engine update
+  sound.updateFlightAmbience({
+    thrustPct: sim.thrust,
+    airspeedKt: sim.airspeed,
+    spoilersPct: sim.spoilers,
+    inTurbulence: sim.inTurbulence,
+    inStorm: sim.inStorm,
+    raining: sim.wetRunway && remKm < 38
+  });
 
   // Contextual Radio & Cabin Logic
   updateCalloutsAndCabin(sim, dt, rawDt, remKm);
@@ -510,13 +523,45 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
     }
   }
 
-  // Sink rate warning near ground
-  if (sim.hasTakenOff && sim.altitude > 20 && sim.altitude < 2200 && sim.vspeed < -1650) {
+  // Sink rate & GPWS Terrain Pull Up warnings near ground
+  if (sim.hasTakenOff && sim.altitude > 20 && sim.altitude < 1200 && sim.vspeed < -1450) {
+    sim.terrainWarnCooldown -= rawDt;
+    if (sim.terrainWarnCooldown <= 0) {
+      showWarning(sim, 'TERRAIN! PULL UP! 立即拉起机头!', 2.2);
+      sound.playTerrainPullUp();
+      sim.terrainWarnCooldown = 2.6;
+    }
+  } else if (sim.hasTakenOff && sim.altitude > 20 && sim.altitude < 2200 && sim.vspeed < -1650) {
     sim.sinkWarnCooldown -= rawDt;
     if (sim.sinkWarnCooldown <= 0) {
       showRadio(sim, '副驾驶: 下降太快! 抬高机头!', 2.4);
-      sound.playWarning();
+      sound.playSinkRate();
       sim.sinkWarnCooldown = 2.8;
+    }
+  }
+
+  // Radio Altimeter GPWS Callouts on final approach
+  if (sim.hasTakenOff && remKm < 22 && sim.vspeed < -80) {
+    const marks = [
+      { alt: 500, key: 500, label: 'Five hundred' },
+      { alt: 300, key: 300, label: 'Three hundred' },
+      { alt: 200, key: 200, label: 'Two hundred' },
+      { alt: 100, key: 100, label: 'One hundred' },
+      { alt: 50, key: 50, label: 'Fifty' },
+      { alt: 30, key: 30, label: 'Thirty' },
+      { alt: 20, key: 20, label: 'Twenty' },
+      { alt: 10, key: 10, label: 'Ten' }
+    ];
+    for (const m of marks) {
+      if (!sim.calloutMarks[m.key] && sim.altitude <= m.alt && sim.altitude > m.alt - 45) {
+        sim.calloutMarks[m.key] = true;
+        sound.playAltitudeCallout(m.label);
+        break;
+      }
+    }
+    if (!sim.calloutMarks.retard && sim.altitude <= 25 && sim.thrust > 25) {
+      sim.calloutMarks.retard = true;
+      sound.playAltitudeCallout('Retard');
     }
   }
 }
@@ -567,6 +612,7 @@ function handleGroundContact(sim, remKm) {
     } else {
       showRadio(sim, '平稳接地! 请刹车停稳飞机', 3.5);
     }
+    sound.playTouchdownChirp();
     sound.playChime();
   }
 
@@ -578,7 +624,7 @@ function handleGroundContact(sim, remKm) {
 
   if (sim.airspeed <= 18) {
     sim.phase = 'landed';
-    sound.stopEngine();
+    sound.stopAllLoops();
     sound.playSuccess();
   }
 }
@@ -592,7 +638,7 @@ function triggerCrash(sim, reason) {
     sim.injuredPax = sim.passengers;
   }
   sim.satisfaction = 0;
-  sound.stopEngine();
+  sound.stopAllLoops();
   sound.playCrash();
 }
 

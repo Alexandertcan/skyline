@@ -31,6 +31,7 @@ import {
   openGameMenuModal,
   openHubsModal,
   openSettlementModal,
+  openSoundModal,
   openWelfareModal,
   renderOpsCenter,
   showModal
@@ -625,7 +626,7 @@ function handleFlightEnd(sim) {
     () => {
       activeFlight = null;
       settlementShown = false;
-      sound.stopEngine();
+      sound.stopAllLoops();
       switchScreen('ops');
       refreshOps();
     },
@@ -661,13 +662,29 @@ function bindSlider(trackId, onChange) {
   track.addEventListener('pointercancel', () => { dragging = false; });
 }
 
+function updateSoundButtonLabel() {
+  const label = sound.mode === 'realistic' ? '🎧 音效: 真实航空' : sound.mode === 'arcade' ? '🎵 音效: 经典' : '🔇 音效: 静音';
+  const opsBtn = document.getElementById('btn-sound-toggle');
+  if (opsBtn) opsBtn.textContent = label;
+  const flBtn = document.getElementById('btn-flight-sound');
+  if (flBtn) flBtn.textContent = sound.mode === 'muted' ? '🔇' : '🎧';
+}
+
 function initEventHandlers() {
-  // Sound toggle
+  updateSoundButtonLabel();
+
+  // Sound selector modal (Operations Center & In-Flight)
   document.getElementById('btn-sound-toggle').onclick = () => {
-    const next = !sound.enabled;
-    sound.setEnabled(next);
-    document.getElementById('btn-sound-toggle').textContent = next ? '🔊' : '🔇';
-    if (next) sound.playClick();
+    sound.playClick();
+    openSoundModal(sound, updateSoundButtonLabel);
+  };
+  document.getElementById('btn-flight-sound').onclick = () => {
+    if (!activeFlight) return;
+    activeFlight.paused = true;
+    sound.playClick();
+    openSoundModal(sound, updateSoundButtonLabel, () => {
+      if (activeFlight) activeFlight.paused = false;
+    });
   };
 
   // Pagination
@@ -765,17 +782,16 @@ function initEventHandlers() {
     };
   });
 
-  // Workshop buttons
-  document.getElementById('btn-workshop-back').onclick = () => {
+  // Workshop return buttons (top-left, top-right, bottom FAB, and post-repair card)
+  const returnToOpsFromWorkshop = () => {
     sound.playClick();
     switchScreen('ops');
     refreshOps();
   };
-  document.getElementById('btn-workshop-done').onclick = () => {
-    sound.playClick();
-    switchScreen('ops');
-    refreshOps();
-  };
+  document.getElementById('btn-workshop-back').onclick = returnToOpsFromWorkshop;
+  document.getElementById('btn-workshop-back-top').onclick = returnToOpsFromWorkshop;
+  document.getElementById('btn-workshop-back-bottom').onclick = returnToOpsFromWorkshop;
+  document.getElementById('btn-workshop-done').onclick = returnToOpsFromWorkshop;
 
   // Flight Prep buttons
   document.getElementById('btn-prep-back').onclick = () => {
@@ -892,12 +908,12 @@ function initEventHandlers() {
   document.getElementById('btn-sys-flaps').onclick = () => {
     if (!activeFlight) return;
     activeFlight.flapsOn = !activeFlight.flapsOn;
-    sound.playClick();
+    sound.playFlapsMotor();
   };
   document.getElementById('btn-sys-gear').onclick = () => {
     if (!activeFlight || activeFlight.altitude <= 2) return;
     activeFlight.gearDown = !activeFlight.gearDown;
-    sound.playClick();
+    sound.playGearHydraulic();
   };
   document.getElementById('btn-sys-autopilot').onclick = () => {
     if (!activeFlight || !activeFlight.hasAutopilot || !activeFlight.hasTakenOff) return;
@@ -927,13 +943,13 @@ function initEventHandlers() {
         if (activeFlight) activeFlight.paused = false;
       },
       onAbortFlight: () => {
-        sound.stopEngine();
+        sound.stopAllLoops();
         activeFlight = null;
         switchScreen('ops');
         refreshOps();
       },
       onResetSave: () => {
-        sound.stopEngine();
+        sound.stopAllLoops();
         activeFlight = null;
         state = resetState();
         switchScreen('ops');
@@ -956,9 +972,13 @@ function initEventHandlers() {
     } else if (e.key === 'q' || e.key === 'Q') {
       if (activeFlight.phase === 'flight') activeFlight.thrust = Math.max(0, activeFlight.thrust - 10);
     } else if (e.key === 'g' || e.key === 'G') {
-      if (activeFlight.altitude > 2) activeFlight.gearDown = !activeFlight.gearDown;
+      if (activeFlight.altitude > 2) {
+        activeFlight.gearDown = !activeFlight.gearDown;
+        sound.playGearHydraulic();
+      }
     } else if (e.key === 'f' || e.key === 'F') {
       activeFlight.flapsOn = !activeFlight.flapsOn;
+      sound.playFlapsMotor();
     } else if (e.key === 'b' || e.key === 'B') {
       activeFlight.brakesOn = !activeFlight.brakesOn;
     } else if (e.key === 'l' || e.key === 'L') {

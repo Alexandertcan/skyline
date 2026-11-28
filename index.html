@@ -23,7 +23,7 @@
         <div class="ops-header-right">
           <div class="stat-readout cash-readout" id="ops-cash">$508,331</div>
           <div class="stat-readout rep-readout">声望 <span id="ops-rep">0</span></div>
-          <button id="btn-sound-toggle" class="icon-circle-btn" type="button" title="声音开关">🔊</button>
+          <button id="btn-sound-toggle" class="btn-pill btn-sound-pill" type="button" title="音效模式选择">🎧 音效: 真实航空</button>
           <button id="btn-menu" class="btn-pill btn-slate-pill" type="button">菜单</button>
         </div>
       </header>
@@ -95,10 +95,13 @@
     <!-- Screen 2: Repair Workshop (维修车间) -->
     <section id="screen-workshop" class="screen">
       <header class="workshop-header">
-        <div class="workshop-title">维修车间 · <span id="workshop-plane-name">猎鹰 8 #180</span></div>
+        <div class="workshop-header-left">
+          <button id="btn-workshop-back-top" class="btn-pill btn-back-home" type="button">← 返回桌面</button>
+          <div class="workshop-title">维修车间 · <span id="workshop-plane-name">猎鹰 8 #180</span></div>
+        </div>
         <div class="workshop-header-right">
           <div class="stat-readout" id="workshop-cash">$508,331</div>
-          <button id="btn-workshop-back" class="btn-pill btn-warm-pill" type="button">返回</button>
+          <button id="btn-workshop-back" class="btn-pill btn-back-home" type="button">← 返回运营中心</button>
         </div>
       </header>
       <main class="workshop-main">
@@ -125,6 +128,7 @@
           </div>
         </div>
 
+        <button id="btn-workshop-back-bottom" class="workshop-return-fab" type="button">← 返回运营中心桌面</button>
         <div id="workshop-status-banner" class="workshop-status-banner hidden"></div>
         <div id="workshop-clean-modal" class="workshop-clean-card hidden">
           <h2>焕然一新！</h2>
@@ -302,6 +306,7 @@
               <span id="hud-sat-emoji">😄</span>
               <span id="hud-sat-pct">100%</span>
             </div>
+            <button id="btn-flight-sound" class="sim-speed-pill" type="button" title="音效选择">🎧</button>
             <button id="btn-sim-speed" class="sim-speed-pill" type="button" title="飞行倍速">1x</button>
             <button id="btn-flight-pause" class="sim-pause-pill" type="button" title="菜单">⏸</button>
           </div>
