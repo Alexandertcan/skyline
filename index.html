@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>天际航线模拟 · SkyLine Flight Sim</title>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-root">
+    <!-- Screen 1: Operations Center (运营中心) -->
+    <section id="screen-ops" class="screen active">
+      <header class="ops-header">
+        <div class="ops-header-left">
+          <div class="ops-title-wrap">
+            <span class="ops-title">运营中心 · <span id="ops-hub-name">太阳城</span></span>
+          </div>
+          <button id="btn-welfare" class="btn-pill btn-blue-pill has-badge" type="button">
+            游戏福利
+            <span class="red-dot" id="welfare-dot"></span>
+          </button>
+        </div>
+        <div class="ops-header-right">
+          <div class="stat-readout cash-readout" id="ops-cash">$508,331</div>
+          <div class="stat-readout rep-readout">声望 <span id="ops-rep">0</span></div>
+          <button id="btn-sound-toggle" class="icon-circle-btn" type="button" title="声音开关">🔊</button>
+          <button id="btn-menu" class="btn-pill btn-slate-pill" type="button">菜单</button>
+        </div>
+      </header>
+
+      <main class="ops-main">
+        <!-- Hangar Background Scene -->
+        <div class="ops-scenery">
+          <div class="scenery-sky"></div>
+          <div class="scenery-dunes"></div>
+          <div class="scenery-runway">
+            <div class="runway-dashes"></div>
+          </div>
+        </div>
+
+        <div class="ops-content-grid">
+          <!-- Left: Hangar Grid -->
+          <div class="hangar-panel">
+            <div class="hangar-grid" id="hangar-grid"></div>
+
+            <div class="hangar-footer">
+              <div class="hangar-pagination">
+                <button id="btn-page-prev" class="page-btn" type="button">&lt;</button>
+                <span class="page-label" id="hangar-page-label">第 1 / 2 页</span>
+                <button id="btn-page-next" class="page-btn" type="button">&gt;</button>
+              </div>
+              <div class="goal-banner" id="ops-goal-banner">
+                <span class="goal-title" id="goal-title">声望达到 70</span>
+                <div class="goal-bar-wrap">
+                  <div class="goal-bar-fill" id="goal-bar-fill" style="width: 0%"></div>
+                </div>
+                <span class="goal-progress" id="goal-progress">0 / 70</span>
+                <span class="goal-reward" id="goal-reward">奖励: $12,000</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Selected Plane Card -->
+          <aside class="plane-detail-card" id="plane-detail-card"></aside>
+        </div>
+      </main>
+
+      <!-- Bottom Navigation Bar -->
+      <footer class="ops-bottom-bar">
+        <button class="nav-btn nav-buy" data-action="buy" type="button">
+          <span class="nav-icon">✈</span><span>购买</span>
+        </button>
+        <button class="nav-btn nav-map" data-action="map" type="button">
+          <span class="nav-icon">🗺</span><span>地图</span>
+        </button>
+        <button class="nav-btn nav-crew" data-action="crew" type="button">
+          <span class="nav-icon">👤</span><span>机组</span>
+        </button>
+        <button class="nav-btn nav-hubs" data-action="hubs" type="button">
+          <span class="nav-icon">🏢</span><span>基地</span>
+        </button>
+        <button class="nav-btn nav-bank" data-action="bank" type="button">
+          <span class="nav-icon">💳</span><span>银行</span>
+        </button>
+        <button class="nav-btn nav-repair" data-action="repair" type="button">
+          <span class="nav-icon">🔧</span><span>维修</span>
+        </button>
+        <button class="nav-btn nav-bonus" data-action="bonus" id="btn-daily-bonus" type="button">
+          <span class="nav-icon">▶</span>
+          <span class="bonus-text">领取奖励 +$30,000 <small id="bonus-count">0/3</small></span>
+        </button>
+      </footer>
+    </section>
+
+    <!-- Screen 2: Repair Workshop (维修车间) -->
+    <section id="screen-workshop" class="screen">
+      <header class="workshop-header">
+        <div class="workshop-title">维修车间 · <span id="workshop-plane-name">猎鹰 8 #180</span></div>
+        <div class="workshop-header-right">
+          <div class="stat-readout" id="workshop-cash">$508,331</div>
+          <button id="btn-workshop-back" class="btn-pill btn-warm-pill" type="button">返回</button>
+        </div>
+      </header>
+      <main class="workshop-main">
+        <canvas id="workshop-canvas" class="workshop-canvas"></canvas>
+
+        <div class="workshop-overlay">
+          <!-- Left Upgrades Card -->
+          <div class="workshop-card upgrades-card">
+            <h3>升级</h3>
+            <div id="workshop-upgrades-list" class="workshop-list"></div>
+          </div>
+
+          <!-- Center Lights & Status -->
+          <div class="workshop-lights">
+            <span class="hangar-lamp"></span>
+            <span class="hangar-lamp"></span>
+            <span class="hangar-lamp"></span>
+          </div>
+
+          <!-- Right Faults Card -->
+          <div class="workshop-card faults-card">
+            <h3>故障</h3>
+            <div id="workshop-faults-list" class="workshop-list"></div>
+          </div>
+        </div>
+
+        <div id="workshop-status-banner" class="workshop-status-banner hidden"></div>
+        <div id="workshop-clean-modal" class="workshop-clean-card hidden">
+          <h2>焕然一新！</h2>
+          <p>这架飞机完好如初。</p>
+          <button id="btn-workshop-done" class="btn-action btn-green" type="button">返回运营中心</button>
+        </div>
+      </main>
+    </section>
+
+    <!-- Screen 3: Flight Prep (航班准备) -->
+    <section id="screen-prep" class="screen">
+      <div class="prep-backdrop">
+        <div class="prep-modal">
+          <header class="prep-header">
+            <div class="prep-plane-info">
+              <div id="prep-plane-svg" class="prep-plane-svg"></div>
+              <div id="prep-plane-label" class="prep-plane-label">猎鹰 8 #180</div>
+            </div>
+            <div class="prep-route-info">
+              <div class="prep-route-title" id="prep-route-title">太阳城 → 风城</div>
+              <div class="prep-route-pills">
+                <span class="prep-pill" id="prep-dist">📏 548 公里</span>
+                <span class="prep-pill" id="prep-time">⏱ 3.4 分钟</span>
+                <span class="prep-pill" id="prep-biome">🗺 海岸 → 森林</span>
+              </div>
+            </div>
+            <button id="btn-prep-change-dest" class="btn-change-dest" type="button">
+              <span>🗺</span><span>更改<br/>目的地</span>
+            </button>
+          </header>
+
+          <div class="prep-body">
+            <!-- Left: Boarding Pass -->
+            <div class="prep-col">
+              <div class="ticket-header">
+                <span>🎫 登机牌</span>
+                <span class="barcode">|||| ||| || |||</span>
+              </div>
+              <div class="ticket-price-row">
+                <button id="btn-price-minus" class="circle-adj-btn" type="button">−</button>
+                <div class="price-display">
+                  <div class="big-val" id="prep-ticket-price">$2210</div>
+                  <div class="sub-val" id="prep-price-note">航线原价</div>
+                </div>
+                <button id="btn-price-plus" class="circle-adj-btn" type="button">+</button>
+              </div>
+              <div class="pax-fill-bar-wrap">
+                <div class="pax-fill-bar" id="prep-pax-bar" style="width: 75%"></div>
+              </div>
+              <div class="pax-count-label" id="prep-pax-count">6 / 8 名乘客</div>
+              <button id="btn-toggle-meal" class="meal-toggle-btn active" type="button">
+                🍽 已包含餐食 · 费用 $30 供应餐食
+              </button>
+              <div class="prep-summary-line">
+                <span>抵达后的收入</span>
+                <strong class="text-green" id="prep-ticket-income">+$13,260</strong>
+              </div>
+            </div>
+
+            <!-- Middle: Fuel -->
+            <div class="prep-col">
+              <div class="col-title">💧 燃油</div>
+              <div class="fuel-bar-section">
+                <div class="fuel-req-tag" id="prep-fuel-req-tag">所需: 63%</div>
+                <div class="fuel-gauge-track">
+                  <div class="fuel-gauge-existing" id="prep-fuel-existing" style="width: 50%"></div>
+                  <div class="fuel-gauge-added" id="prep-fuel-added" style="left: 50%; width: 50%"></div>
+                  <div class="fuel-req-marker" id="prep-fuel-marker" style="left: 63%"></div>
+                </div>
+                <div class="fuel-legend">
+                  <span><i class="dot dot-blue"></i> 油箱内</span>
+                  <span><i class="dot dot-yellow"></i> 待装载</span>
+                </div>
+              </div>
+              <div class="fuel-adj-row">
+                <button id="btn-fuel-minus" class="circle-adj-btn" type="button">−</button>
+                <div class="big-val" id="prep-fuel-pct">100%</div>
+                <button id="btn-fuel-plus" class="circle-adj-btn" type="button">+</button>
+              </div>
+              <div class="prep-summary-line">
+                <span>费用</span>
+                <strong class="text-red" id="prep-fuel-cost">-$250</strong>
+              </div>
+            </div>
+
+            <!-- Right: Flight Conditions -->
+            <div class="prep-col">
+              <div class="col-title">☀ 航班</div>
+              <ul class="weather-list" id="prep-weather-list"></ul>
+              <div class="fees-box">
+                <div class="fee-row">
+                  <span>👥 机组</span>
+                  <strong class="text-red" id="prep-crew-cost">-$550</strong>
+                </div>
+                <div class="fee-row">
+                  <span>📍 着陆机场: <span id="prep-dest-name">风城</span></span>
+                  <strong class="text-red" id="prep-landing-fee">-$85</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <footer class="prep-footer">
+            <div class="prep-profit-block">
+              <span class="label">预计净利润</span>
+              <strong class="val text-green" id="prep-net-profit">+$12,345</strong>
+            </div>
+            <div class="prep-cash-block">
+              <span class="label">资金</span>
+              <strong class="val" id="prep-cash">$507,648</strong>
+            </div>
+            <div class="prep-actions">
+              <button id="btn-prep-back" class="btn-action btn-gray" type="button">返回</button>
+              <button id="btn-prep-launch" class="btn-action btn-green" type="button">✈ 起飞</button>
+            </div>
+          </footer>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screen 4: In-Flight Simulator (飞行界面) -->
+    <section id="screen-flight" class="screen">
+      <canvas id="flight-canvas" class="flight-canvas"></canvas>
+
+      <!-- Top HUD Row -->
+      <div class="flight-hud-top">
+        <!-- Left Instrument Cluster -->
+        <div class="instrument-cluster">
+          <div class="dial-wrap">
+            <canvas id="canvas-airspeed" width="110" height="110"></canvas>
+          </div>
+          <div class="dial-wrap">
+            <canvas id="canvas-attitude" width="110" height="110"></canvas>
+          </div>
+          <div class="telemetry-stack">
+            <div class="tele-item">
+              <span class="tele-label">高度</span>
+              <span class="tele-value" id="hud-altitude">0 英尺</span>
+            </div>
+            <div class="tele-item">
+              <span class="tele-label">垂直速度</span>
+              <span class="tele-value" id="hud-vspeed">0 英尺/分</span>
+            </div>
+            <div class="tele-item">
+              <span class="tele-label">燃油</span>
+              <div class="hud-fuel-bar">
+                <div class="hud-fuel-fill" id="hud-fuel-fill" style="width: 100%"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Center Route + Cabin -->
+        <div class="center-hud-stack">
+          <div class="route-progress-pill">
+            <div class="route-cities" id="hud-route-cities">太阳城 → 风城</div>
+            <div class="route-track-row">
+              <div class="route-track">
+                <div class="route-track-fill" id="hud-route-fill" style="width: 0%"></div>
+                <span class="route-plane-marker" id="hud-route-marker" style="left: 0%">✈</span>
+              </div>
+              <span class="route-dist-rem" id="hud-dist-rem">548 公里</span>
+            </div>
+          </div>
+
+          <div class="cabin-view-box">
+            <canvas id="canvas-cabin" width="420" height="84"></canvas>
+          </div>
+        </div>
+
+        <!-- Right Satisfaction + Glide Slope + Speed Multiplier -->
+        <div class="right-hud-stack">
+          <div class="hud-top-right-row">
+            <div class="satisfaction-pill">
+              <span id="hud-sat-emoji">😄</span>
+              <span id="hud-sat-pct">100%</span>
+            </div>
+            <button id="btn-sim-speed" class="sim-speed-pill" type="button" title="飞行倍速">1x</button>
+            <button id="btn-flight-pause" class="sim-pause-pill" type="button" title="菜单">⏸</button>
+          </div>
+          <div class="glideslope-box hidden" id="hud-glideslope">
+            <div class="gs-title">下滑道</div>
+            <div class="gs-dots" id="gs-dots">
+              <span class="gs-dot"></span>
+              <span class="gs-dot"></span>
+              <span class="gs-dot"></span>
+              <span class="gs-dot"></span>
+            </div>
+          </div>
+          <div class="emergency-timer hidden" id="hud-emergency-timer">
+            🏥 医疗急救倒计时: <strong id="emergency-sec">150</strong> 秒
+          </div>
+        </div>
+      </div>
+
+      <!-- Radar Strip -->
+      <div class="radar-panel" id="radar-panel">
+        <canvas id="canvas-radar" width="210" height="58"></canvas>
+      </div>
+
+      <!-- Radio / Copilot Toast Banner -->
+      <div id="flight-radio-banner" class="flight-radio-banner hidden"></div>
+      <div id="flight-warning-banner" class="flight-warning-banner hidden"></div>
+
+      <!-- Center Contextual Action Buttons (Skip Boarding / Start Engine) -->
+      <div class="flight-center-cta">
+        <div id="boarding-label" class="boarding-label hidden">正在登机：6 名乘客...</div>
+        <button id="btn-skip-boarding" class="btn-flight-cta btn-blue hidden" type="button">跳过登机</button>
+        <button id="btn-start-engine" class="btn-flight-cta btn-orange hidden" type="button">⏻ 启动发动机</button>
+      </div>
+
+      <!-- Left Controls: Sliders + Pitch Up/Down -->
+      <div class="flight-controls-left">
+        <div class="vertical-slider-card">
+          <div class="slider-title">推力</div>
+          <div class="slider-pct" id="val-thrust">0%</div>
+          <div class="slider-track" id="track-thrust">
+            <div class="slider-fill thrust-fill" id="fill-thrust" style="height: 0%"></div>
+            <div class="slider-thumb" id="thumb-thrust" style="bottom: 0%"></div>
+          </div>
+        </div>
+
+        <div class="vertical-slider-card">
+          <div class="slider-title">扰流板</div>
+          <div class="slider-pct" id="val-spoiler">0%</div>
+          <div class="slider-track" id="track-spoiler">
+            <div class="slider-fill spoiler-fill" id="fill-spoiler" style="height: 0%"></div>
+            <div class="slider-thumb" id="thumb-spoiler" style="bottom: 0%"></div>
+          </div>
+        </div>
+
+        <div class="pitch-buttons">
+          <button id="btn-pitch-up" class="pitch-circle-btn" type="button">
+            <span class="arrow">⬆</span>
+            <span class="lbl">抬高机头</span>
+          </button>
+          <button id="btn-pitch-down" class="pitch-circle-btn" type="button">
+            <span class="arrow">⬇</span>
+            <span class="lbl">压低机头</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Right Controls: Cabin & Aircraft Systems -->
+      <div class="flight-controls-right">
+        <div class="sys-btn-grid">
+          <button id="btn-sys-meal" class="sys-circle-btn" type="button">
+            <span class="sys-icon">🍽</span>
+            <span class="sys-lbl">供餐</span>
+          </button>
+          <button id="btn-sys-uturn" class="sys-circle-btn sys-blue" type="button">
+            <span class="sys-icon">↶</span>
+            <span class="sys-lbl">掉头</span>
+          </button>
+          <button id="btn-sys-brake" class="sys-circle-btn" type="button">
+            <span class="sys-icon">◎</span>
+            <span class="sys-lbl">刹车</span>
+          </button>
+          <button id="btn-sys-lights" class="sys-circle-btn" type="button">
+            <span class="sys-icon">💡</span>
+            <span class="sys-lbl">着陆灯</span>
+          </button>
+
+          <button id="btn-sys-seatbelt" class="sys-circle-btn" type="button">
+            <span class="sys-icon">🧍</span>
+            <span class="sys-lbl">安全带</span>
+          </button>
+          <button id="btn-sys-flaps" class="sys-circle-btn" type="button">
+            <span class="sys-icon">◺</span>
+            <span class="sys-lbl">襟翼</span>
+          </button>
+          <button id="btn-sys-gear" class="sys-circle-btn" type="button">
+            <span class="sys-icon">🛞</span>
+            <span class="sys-lbl">起落架</span>
+          </button>
+          <button id="btn-sys-autopilot" class="sys-circle-btn" type="button">
+            <span class="sys-icon">✈</span>
+            <span class="sys-lbl">自动</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Keyboard Hint Strip -->
+      <div class="keyboard-hint">操作提示: ↑/↓ 或 W/S 俯仰 · Q/E 推力 · G 起落架 · F 襟翼 · B 刹车 · Space 扰流板 · L 着陆灯</div>
+    </section>
+
+    <!-- Modals Container -->
+    <div id="modal-overlay" class="modal-overlay hidden">
+      <div id="modal-container" class="modal-container"></div>
+    </div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

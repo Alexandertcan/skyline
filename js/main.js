@@ -1,0 +1,1065 @@
+// Main Game Controller: Screens, Flight Loop, Prep, Workshop, Controls, and Save Sync
+
+import {
+  AIRCRAFT_MODELS,
+  CITIES,
+  CREW_MEMBERS,
+  UPGRADE_DEFS,
+  getCityById,
+  getRouteDistanceKm,
+  renderPlaneSVG
+} from './data.js';
+import { sound } from './audio.js';
+import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js';
+import {
+  computeFlightSettlement,
+  computeGlideSlopeDots,
+  createFlightSession,
+  finishBoarding,
+  getRemainingKm,
+  showRadio,
+  startEngines,
+  stepFlight
+} from './physics.js';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js';
+import {
+  closeModal,
+  openBankModal,
+  openBuyAircraftModal,
+  openCrewModal,
+  openDestinationMapModal,
+  openGameMenuModal,
+  openHubsModal,
+  openSettlementModal,
+  openWelfareModal,
+  renderOpsCenter,
+  showModal
+} from './ui.js';
+
+let state = loadState();
+let currentScreen = 'ops';
+let activePrep = null;
+let activeFlight = null;
+let activeWorkshopPlaneUid = null;
+let repairAnim = { active: false, working: false, x: 0.05 };
+let lastTick = performance.now();
+
+// Screen switcher
+function switchScreen(name) {
+  currentScreen = name;
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  document.getElementById(`screen-${name}`).classList.add('active');
+}
+
+function getPlane(uid) {
+  return state.fleet.find(p => p.uid === uid);
+}
+
+// =======================
+// OPERATIONS CENTER
+// =======================
+function refreshOps() {
+  renderOpsCenter(state, {
+    onSelectPlane: (uid) => {
+      sound.playClick();
+      state.selectedPlaneUid = uid;
+      saveState(state);
+      refreshOps();
+    },
+    onOpenBuy: () => {
+      sound.playClick();
+      openBuyAircraftModal(state, handleBuyAircraft);
+    },
+    onFlyManual: (uid) => {
+      sound.playClick();
+      const plane = getPlane(uid);
+      if (!plane) return;
+      if (plane.condition < 25) {
+        alert('飞机状态过低，请先前往维修车间检修！');
+        return;
+      }
+      openDestinationMapModal({
+        state,
+        plane,
+        onSelectDest: (destCity) => openFlightPrep(plane, destCity),
+        onRefreshMissions: refreshMissions
+      });
+    },
+    onToggleAutoRoute: (uid) => {
+      sound.playClick();
+      const plane = getPlane(uid);
+      if (!plane) return;
+      if (plane.autoRoute) {
+        plane.autoRoute = null;
+      } else {
+        const model = AIRCRAFT_MODELS[plane.modelId];
+        const candidates = CITIES.filter(
+          c => c.id !== plane.locationId && getRouteDistanceKm(plane.locationId, c.id) <= model.rangeKm
+        );
+        const dest = candidates[0] || CITIES[0];
+        plane.autoRoute = { destId: dest.id, timer: 0 };
+      }
+      saveState(state);
+      refreshOps();
+    },
+    onOpenWorkshop: (uid) => {
+      sound.playClick();
+      openWorkshop(uid);
+    },
+    onToggleInsurance: (uid) => {
+      sound.playClick();
+      const plane = getPlane(uid);
+      const model = AIRCRAFT_MODELS[plane.modelId];
+      if (!plane || plane.insured) return;
+      if (state.cash < model.insuranceCost) {
+        alert('资金不足，无法投保！');
+        return;
+      }
+      state.cash -= model.insuranceCost;
+      plane.insured = true;
+      saveState(state);
+      refreshOps();
+    },
+    onSellPlane: (uid) => {
+      if (state.fleet.length <= 1) {
+        alert('至少需要保留 1 架飞机维持运营！');
+        return;
+      }
+      const plane = getPlane(uid);
+      const model = AIRCRAFT_MODELS[plane.modelId];
+      const refund = Math.round(model.price * 0.6 * (plane.condition / 100));
+      if (confirm(`确定以 ${formatMoney(refund)} 出售 ${model.name} ${plane.tail} 吗？`)) {
+        state.cash += refund;
+        state.fleet = state.fleet.filter(p => p.uid !== uid);
+        state.selectedPlaneUid = state.fleet[0].uid;
+        saveState(state);
+        refreshOps();
+      }
+    }
+  });
+}
+
+function handleBuyAircraft(modelId) {
+  const m = AIRCRAFT_MODELS[modelId];
+  if (!m || state.cash < m.price) return;
+  state.cash -= m.price;
+  const tailNum = state.nextTailNum++;
+  const newPlane = {
+    uid: `plane_${tailNum}_${Date.now()}`,
+    modelId,
+    tail: `#${tailNum}`,
+    locationId: state.hubCityId,
+    condition: 100,
+    fuel: 100,
+    insured: false,
+    flights: 0,
+    passengersCarried: 0,
+    upgrades: [],
+    faults: [],
+    autoRoute: null
+  };
+  state.fleet.push(newPlane);
+  state.selectedPlaneUid = newPlane.uid;
+  sound.playSuccess();
+  saveState(state);
+  refreshOps();
+}
+
+function refreshMissions() {
+  const pool = CITIES.filter(c => c.id !== state.hubCityId);
+  const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, 2);
+  state.missions = shuffled.map(c => ({
+    cityId: c.id,
+    bonus: 10000 + Math.round(Math.random() * 12000),
+    title: `${c.name}加急专班`
+  }));
+  saveState(state);
+}
+
+// =======================
+// REPAIR WORKSHOP
+// =======================
+function openWorkshop(planeUid) {
+  activeWorkshopPlaneUid = planeUid;
+  repairAnim = { active: false, working: false, x: 0.05 };
+  document.getElementById('workshop-status-banner').classList.add('hidden');
+  document.getElementById('workshop-clean-modal').classList.add('hidden');
+  switchScreen('workshop');
+  renderWorkshopUI();
+}
+
+function renderWorkshopUI() {
+  const plane = getPlane(activeWorkshopPlaneUid);
+  if (!plane) return;
+  const model = AIRCRAFT_MODELS[plane.modelId];
+
+  document.getElementById('workshop-plane-name').textContent = `${model.name} ${plane.tail}`;
+  document.getElementById('workshop-cash').textContent = formatMoney(state.cash);
+
+  // Upgrades list
+  const upgList = document.getElementById('workshop-upgrades-list');
+  upgList.innerHTML = '';
+  for (const upg of UPGRADE_DEFS) {
+    const installed = plane.upgrades.includes(upg.id);
+    const row = document.createElement('div');
+    row.className = 'ws-item';
+    row.innerHTML = `
+      <div class="ws-item-info">
+        <div class="ws-name">${upg.name}</div>
+        <div class="ws-desc">${upg.desc}</div>
+      </div>
+      <button class="ws-btn ${installed ? 'installed' : ''}" ${installed || state.cash < upg.cost ? 'disabled' : ''}>
+        ${installed ? '已安装' : `安装<br/>${formatMoney(upg.cost)}`}
+      </button>
+    `;
+    row.querySelector('button').onclick = () => {
+      if (installed || state.cash < upg.cost) return;
+      state.cash -= upg.cost;
+      plane.upgrades.push(upg.id);
+      sound.playSuccess();
+      saveState(state);
+      renderWorkshopUI();
+    };
+    upgList.appendChild(row);
+  }
+
+  // Faults list
+  const faultList = document.getElementById('workshop-faults-list');
+  faultList.innerHTML = '';
+  if (plane.faults.length === 0 && plane.condition >= 98) {
+    faultList.innerHTML = `<div style="text-align:center;color:#16a34a;font-weight:800;padding:12px;">★ 飞机状态良好，无故障</div>`;
+  } else {
+    const faults = plane.faults.length
+      ? plane.faults
+      : [{ id: 'airframe', name: '常规机体保养', condition: plane.condition, cost: Math.round((100 - plane.condition) * 45) }];
+    const hasEng = state.hiredCrew.includes('engineer_zhou');
+    faults.forEach((f, idx) => {
+      const actualCost = hasEng ? Math.round(f.cost * 0.85) : f.cost;
+      const row = document.createElement('div');
+      row.className = 'ws-item';
+      row.innerHTML = `
+        <div class="ws-item-info">
+          <div class="ws-name">🔧 ${f.name} (${f.condition}%)</div>
+          <div class="ws-cost">${formatMoney(actualCost)}</div>
+        </div>
+        <button class="ws-btn" ${state.cash < actualCost || repairAnim.active ? 'disabled' : ''}>维修</button>
+      `;
+      row.querySelector('button').onclick = () => startRepairSequence(plane, f, idx, actualCost);
+      faultList.appendChild(row);
+    });
+  }
+}
+
+function startRepairSequence(plane, fault, idx, cost) {
+  if (state.cash < cost || repairAnim.active) return;
+  const model = AIRCRAFT_MODELS[plane.modelId];
+  state.cash -= cost;
+  saveState(state);
+  sound.playClick();
+
+  const banner = document.getElementById('workshop-status-banner');
+  banner.classList.remove('hidden');
+  banner.textContent = `维修人员正在接收: ${fault.name} (${fault.condition}%)`;
+
+  repairAnim = { active: true, working: false, x: 0.08 };
+  renderWorkshopUI();
+
+  const walkTimer = setInterval(() => {
+    repairAnim.x += 0.015;
+    if (repairAnim.x >= 0.44) {
+      clearInterval(walkTimer);
+      repairAnim.working = true;
+      banner.textContent = `维修中: ${fault.name} (${fault.condition}%)...`;
+      setTimeout(() => {
+        repairAnim.working = false;
+        repairAnim.active = false;
+        if (plane.faults.length > 0) plane.faults.splice(idx, 1);
+        plane.condition = 100;
+        saveState(state);
+        sound.playSuccess();
+        banner.textContent = `维修完成! ${model.name} ${plane.tail} 已恢复如新`;
+        renderWorkshopUI();
+        if (plane.faults.length === 0) {
+          document.getElementById('workshop-clean-modal').classList.remove('hidden');
+        }
+      }, 1800);
+    }
+  }, 40);
+}
+
+// =======================
+// FLIGHT PREP
+// =======================
+function openFlightPrep(plane, destCity) {
+  const model = AIRCRAFT_MODELS[plane.modelId];
+  const origin = getCityById(plane.locationId);
+  const distKm = getRouteDistanceKm(origin.id, destCity.id);
+  const reqFuel = Math.min(96, Math.max(22, Math.ceil(distKm * model.fuelBurnFactor + 8)));
+  const existingFuel = Math.min(100, Math.round(plane.fuel));
+  const initialTargetFuel = Math.max(existingFuel, Math.min(100, reqFuel + 25));
+  const basePrice = Math.round(model.baseTicketPrice * (0.72 + distKm / 900) * destCity.demand);
+  const windKt = Math.round((Math.random() - 0.35) * 26); // + tailwind, - headwind
+  const wetRunway = destCity.biome === '雪山' || destCity.name === '风城' ? Math.random() < 0.78 : Math.random() < 0.3;
+  const times = ['day', 'day', 'dusk', 'night'];
+  const timeOfDay = times[Math.floor(Math.random() * times.length)];
+
+  activePrep = {
+    plane,
+    model,
+    origin,
+    dest: destCity,
+    distanceKm: distKm,
+    reqFuelPct: reqFuel,
+    existingFuelPct: existingFuel,
+    totalFuelPct: initialTargetFuel,
+    baseTicketPrice: basePrice,
+    ticketPrice: basePrice,
+    mealEnabled: true,
+    timeOfDay,
+    windKt,
+    wetRunway,
+    mission: state.missions.find(m => m.cityId === destCity.id) || null
+  };
+
+  switchScreen('prep');
+  renderPrepUI();
+}
+
+function renderPrepUI() {
+  const p = activePrep;
+  if (!p) return;
+  const { model, origin, dest } = p;
+
+  document.getElementById('prep-plane-svg').innerHTML = renderPlaneSVG(model.id, 100);
+  document.getElementById('prep-plane-label').textContent = `${model.name} ${p.plane.tail}`;
+  document.getElementById('prep-route-title').textContent = `${origin.name} → ${dest.name}`;
+  document.getElementById('prep-dist').textContent = `📏 ${p.distanceKm} 公里`;
+  document.getElementById('prep-time').textContent = `⏱ ${(p.distanceKm / 160).toFixed(1)} 分钟`;
+  document.getElementById('prep-biome').textContent = `🗺 ${origin.biome} → ${dest.biome}`;
+
+  // Ticket price & demand
+  const priceRatio = p.ticketPrice / Math.max(1, p.baseTicketPrice);
+  const loadFactor = Math.max(0.2, Math.min(1.0, 0.78 - (priceRatio - 1) * 1.15));
+  const passengers = Math.max(1, Math.round(model.seats * loadFactor));
+  p.passengers = passengers;
+
+  document.getElementById('prep-ticket-price').textContent = `$${p.ticketPrice}`;
+  document.getElementById('prep-price-note').textContent =
+    priceRatio === 1 ? '航线原价' : priceRatio > 1 ? '溢价（客座率下降）' : '优惠票价（高上座率）';
+  document.getElementById('prep-pax-bar').style.width = `${Math.round((passengers / model.seats) * 100)}%`;
+  document.getElementById('prep-pax-count').textContent = `${passengers} / ${model.seats} 名乘客`;
+
+  const mealCost = p.mealEnabled ? passengers * 5 : 0;
+  p.mealCost = mealCost;
+  const mealBtn = document.getElementById('btn-toggle-meal');
+  mealBtn.classList.toggle('active', p.mealEnabled);
+  mealBtn.textContent = p.mealEnabled
+    ? `🍽 已包含餐食 · 费用 $${mealCost} 供应餐食`
+    : '🍽 不提供机上餐食（点击开启）';
+
+  const ticketIncome = passengers * p.ticketPrice;
+  document.getElementById('prep-ticket-income').textContent = `+${formatMoney(ticketIncome)}`;
+
+  // Fuel
+  const addedPct = Math.max(0, p.totalFuelPct - p.existingFuelPct);
+  const fuelCost = Math.round((addedPct / 100) * model.fuelCostFull);
+  p.fuelCost = fuelCost;
+
+  document.getElementById('prep-fuel-req-tag').textContent = `所需: ${p.reqFuelPct}%`;
+  document.getElementById('prep-fuel-req-tag').style.left = `${p.reqFuelPct}%`;
+  document.getElementById('prep-fuel-marker').style.left = `${p.reqFuelPct}%`;
+  document.getElementById('prep-fuel-existing').style.width = `${p.existingFuelPct}%`;
+  document.getElementById('prep-fuel-added').style.left = `${p.existingFuelPct}%`;
+  document.getElementById('prep-fuel-added').style.width = `${addedPct}%`;
+  document.getElementById('prep-fuel-pct').textContent = `${p.totalFuelPct}%`;
+  document.getElementById('prep-fuel-cost').textContent = `-${formatMoney(fuelCost)}`;
+
+  // Weather & fees
+  const todLabel = p.timeOfDay === 'day' ? '☀ 白天' : p.timeOfDay === 'dusk' ? '🌇 黄昏' : '🌙 夜晚';
+  const windLabel = p.windKt >= 0 ? `🌬 顺风 ${p.windKt} 节` : `🌬 逆风 ${Math.abs(p.windKt)} 节`;
+  const arriveLabel = p.wetRunway ? '🌧 抵达时有雨，跑道湿滑' : '⛅ 抵达时天气晴朗';
+  document.getElementById('prep-weather-list').innerHTML = `
+    <li>${todLabel}</li>
+    <li>${windLabel}</li>
+    <li>${arriveLabel}</li>
+    ${p.mission ? `<li style="color:#b45309;">🕒 加急任务奖励 +${formatMoney(p.mission.bonus)}</li>` : ''}
+  `;
+
+  p.crewCost = model.crewCost;
+  p.landingFee = dest.landingFee;
+  document.getElementById('prep-crew-cost').textContent = `-${formatMoney(p.crewCost)}`;
+  document.getElementById('prep-dest-name').textContent = dest.name;
+  document.getElementById('prep-landing-fee').textContent = `-${formatMoney(p.landingFee)}`;
+
+  const netProfit = ticketIncome + (p.mission ? p.mission.bonus : 0) - fuelCost - p.crewCost - mealCost - p.landingFee;
+  const profitEl = document.getElementById('prep-net-profit');
+  profitEl.textContent = `${netProfit >= 0 ? '+' : ''}${formatMoney(netProfit)}`;
+  profitEl.className = `val ${netProfit >= 0 ? 'text-green' : 'text-red'}`;
+  document.getElementById('prep-cash').textContent = formatMoney(state.cash);
+
+  const launchBtn = document.getElementById('btn-prep-launch');
+  launchBtn.disabled = p.totalFuelPct < p.reqFuelPct || state.cash < fuelCost;
+  if (p.totalFuelPct < p.reqFuelPct) {
+    launchBtn.textContent = '燃油不足';
+  } else {
+    launchBtn.textContent = '✈ 起飞';
+  }
+}
+
+// =======================
+// LAUNCH & IN-FLIGHT HUD
+// =======================
+function launchFlight() {
+  const p = activePrep;
+  if (!p || p.totalFuelPct < p.reqFuelPct) return;
+  if (state.cash < p.fuelCost) {
+    alert('资金不足以加注燃油！');
+    return;
+  }
+  state.cash -= p.fuelCost;
+  p.plane.fuel = p.totalFuelPct;
+  saveState(state);
+
+  activeFlight = createFlightSession({
+    plane: p.plane,
+    model: p.model,
+    origin: p.origin,
+    dest: p.dest,
+    flightConfig: p,
+    hiredCrew: state.hiredCrew,
+    mission: p.mission
+  });
+
+  switchScreen('flight');
+  syncFlightControlsUI();
+}
+
+function syncFlightControlsUI() {
+  const sim = activeFlight;
+  if (!sim) return;
+
+  // Center CTAs
+  const boardingLbl = document.getElementById('boarding-label');
+  const skipBtn = document.getElementById('btn-skip-boarding');
+  const startBtn = document.getElementById('btn-start-engine');
+
+  if (sim.phase === 'boarding') {
+    boardingLbl.classList.remove('hidden');
+    skipBtn.classList.remove('hidden');
+    startBtn.classList.add('hidden');
+    boardingLbl.textContent = `正在登机：${sim.passengers} 名乘客...`;
+  } else if (sim.phase === 'ready') {
+    boardingLbl.classList.add('hidden');
+    skipBtn.classList.add('hidden');
+    startBtn.classList.remove('hidden');
+  } else {
+    boardingLbl.classList.add('hidden');
+    skipBtn.classList.add('hidden');
+    startBtn.classList.add('hidden');
+  }
+
+  // Telemetry
+  document.getElementById('hud-altitude').textContent = `${Math.round(sim.altitude).toLocaleString('en-US')} 英尺`;
+  const vs = Math.round(sim.vspeed);
+  document.getElementById('hud-vspeed').textContent = `${vs > 0 ? '+' : ''}${vs} 英尺/分`;
+  document.getElementById('hud-fuel-fill').style.width = `${Math.max(0, Math.min(100, sim.fuel))}%`;
+
+  const origName = sim.headingReversed ? sim.dest.name : sim.origin.name;
+  const destName = sim.headingReversed ? sim.origin.name : sim.dest.name;
+  document.getElementById('hud-route-cities').textContent = `${origName} → ${destName}`;
+
+  const remKm = getRemainingKm(sim);
+  const progressPct = sim.headingReversed
+    ? Math.max(0, Math.min(100, ((sim.totalDistKm - remKm) / Math.max(1, sim.totalDistKm)) * 100))
+    : Math.max(0, Math.min(100, (sim.traveledKm / Math.max(1, sim.totalDistKm)) * 100));
+
+  document.getElementById('hud-route-fill').style.width = `${progressPct}%`;
+  document.getElementById('hud-route-marker').style.left = `${progressPct}%`;
+  document.getElementById('hud-dist-rem').textContent = `${Math.round(remKm)} 公里`;
+
+  // Satisfaction
+  const sat = Math.round(sim.satisfaction);
+  document.getElementById('hud-sat-pct').textContent = `${sat}%`;
+  document.getElementById('hud-sat-emoji').textContent = sat >= 75 ? '😄' : sat >= 45 ? '😐' : '😟';
+
+  // Glide slope PAPI
+  const gsBox = document.getElementById('hud-glideslope');
+  const whiteCount = sim.hasTakenOff ? computeGlideSlopeDots(sim) : null;
+  if (whiteCount === null) {
+    gsBox.classList.add('hidden');
+  } else {
+    gsBox.classList.remove('hidden');
+    const dots = document.querySelectorAll('#gs-dots .gs-dot');
+    dots.forEach((d, idx) => {
+      d.className = `gs-dot ${idx < whiteCount ? 'white' : 'red'}`;
+    });
+  }
+
+  // Emergency timer
+  const emEl = document.getElementById('hud-emergency-timer');
+  if (sim.emergencyActive) {
+    emEl.classList.remove('hidden');
+    document.getElementById('emergency-sec').textContent = Math.ceil(sim.emergencyTimer);
+  } else {
+    emEl.classList.add('hidden');
+  }
+
+  // Radio & Warning banners
+  const radioEl = document.getElementById('flight-radio-banner');
+  if (sim.radioText) {
+    radioEl.classList.remove('hidden');
+    radioEl.textContent = sim.radioText;
+  } else {
+    radioEl.classList.add('hidden');
+  }
+
+  const warnEl = document.getElementById('flight-warning-banner');
+  if (sim.warningText) {
+    warnEl.classList.remove('hidden');
+    warnEl.textContent = sim.warningText;
+  } else {
+    warnEl.classList.add('hidden');
+  }
+
+  // Sliders
+  document.getElementById('val-thrust').textContent = `${Math.round(sim.thrust)}%`;
+  document.getElementById('fill-thrust').style.height = `${sim.thrust}%`;
+  document.getElementById('thumb-thrust').style.bottom = `${sim.thrust}%`;
+
+  document.getElementById('val-spoiler').textContent = `${Math.round(sim.spoilers)}%`;
+  document.getElementById('fill-spoiler').style.height = `${sim.spoilers}%`;
+  document.getElementById('thumb-spoiler').style.bottom = `${sim.spoilers}%`;
+
+  // System buttons
+  const mealBtn = document.getElementById('btn-sys-meal');
+  mealBtn.disabled = !sim.mealEnabled || sim.mealState !== 'idle' || sim.altitude < 2200;
+  mealBtn.className = `sys-circle-btn ${sim.mealState === 'serving' ? 'active-teal' : sim.mealState === 'done' ? 'active-green' : ''}`;
+
+  const sbBtn = document.getElementById('btn-sys-seatbelt');
+  sbBtn.className = `sys-circle-btn ${sim.seatbeltOn ? 'active-yellow' : ''}`;
+
+  const flapsBtn = document.getElementById('btn-sys-flaps');
+  flapsBtn.className = `sys-circle-btn ${sim.flapsOn ? 'active-green' : ''}`;
+
+  const gearBtn = document.getElementById('btn-sys-gear');
+  gearBtn.className = `sys-circle-btn ${sim.gearDown ? 'active-green' : ''}`;
+
+  const brakeBtn = document.getElementById('btn-sys-brake');
+  brakeBtn.className = `sys-circle-btn ${sim.brakesOn ? 'active-red' : ''}`;
+
+  const lightsBtn = document.getElementById('btn-sys-lights');
+  lightsBtn.className = `sys-circle-btn ${sim.lightsOn ? 'active-amber' : ''}`;
+
+  const apBtn = document.getElementById('btn-sys-autopilot');
+  apBtn.disabled = !sim.hasAutopilot || !sim.hasTakenOff;
+  apBtn.className = `sys-circle-btn ${sim.autopilotOn ? 'active-teal' : ''}`;
+
+  const speedBtn = document.getElementById('btn-sim-speed');
+  speedBtn.textContent = `${sim.simSpeed}x`;
+  speedBtn.classList.toggle('fast', sim.simSpeed > 1);
+}
+
+let settlementShown = false;
+
+function handleFlightEnd(sim) {
+  if (settlementShown) return;
+  settlementShown = true;
+  const settlement = computeFlightSettlement(sim);
+  const plane = sim.plane;
+
+  if (settlement.crashed) {
+    // Deduct cash & reset rep on crash, destroy uninsured plane or pay out insured plane
+    const netCashChange = settlement.ticketRevenue - settlement.crewCost - settlement.mealExpense - settlement.injuryCost + settlement.insurancePayout;
+    state.cash = Math.max(0, state.cash + netCashChange);
+    state.reputation = Math.max(0, state.reputation + settlement.repChange);
+
+    if (!plane.insured) {
+      if (state.fleet.length > 1) {
+        state.fleet = state.fleet.filter(p => p.uid !== plane.uid);
+        state.selectedPlaneUid = state.fleet[0].uid;
+      } else {
+        // Keep last plane damaged at hub so player isn't soft-locked
+        plane.condition = 30;
+        plane.faults = [{ id: 'airframe', name: '机身严重损毁', condition: 30, cost: 4500 }];
+        plane.fuel = 20;
+      }
+    } else {
+      plane.insured = false;
+      plane.condition = 100;
+      plane.faults = [];
+      plane.fuel = 50;
+    }
+  } else {
+    const postCashGain =
+      settlement.ticketRevenue +
+      settlement.missionBonus -
+      settlement.crewCost -
+      settlement.mealExpense -
+      settlement.injuryCost -
+      settlement.landingFee;
+    state.cash += postCashGain;
+    state.reputation = Math.min(100, state.reputation + settlement.repChange);
+    plane.locationId = settlement.landedCity.id;
+    plane.fuel = Math.max(5, Math.round(sim.fuel));
+    plane.condition = Math.max(25, plane.condition - settlement.wear);
+    plane.flights += 1;
+    plane.passengersCarried += settlement.isDivert ? 0 : sim.passengers;
+    if (plane.condition < 82 && plane.faults.length === 0) {
+      plane.faults.push({
+        id: 'airframe',
+        name: '机身和结构',
+        condition: plane.condition,
+        cost: Math.round((100 - plane.condition) * (sim.model.decks === 2 ? 160 : 30))
+      });
+    }
+    if (settlement.missionBonus > 0) {
+      refreshMissions();
+    }
+  }
+
+  saveState(state);
+
+  openSettlementModal(
+    settlement,
+    state,
+    () => {
+      activeFlight = null;
+      settlementShown = false;
+      sound.stopEngine();
+      switchScreen('ops');
+      refreshOps();
+    },
+    () => {
+      state.cash += settlement.salvageValue;
+      saveState(state);
+    }
+  );
+}
+
+// =======================
+// WIRE ALL EVENT HANDLERS
+// =======================
+function bindSlider(trackId, onChange) {
+  const track = document.getElementById(trackId);
+  let dragging = false;
+
+  const updateFromClientY = (clientY) => {
+    const rect = track.getBoundingClientRect();
+    const ratio = 1 - (clientY - rect.top) / rect.height;
+    onChange(Math.max(0, Math.min(100, Math.round(ratio * 100))));
+  };
+
+  track.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    track.setPointerCapture(e.pointerId);
+    updateFromClientY(e.clientY);
+  });
+  track.addEventListener('pointermove', (e) => {
+    if (dragging) updateFromClientY(e.clientY);
+  });
+  track.addEventListener('pointerup', () => { dragging = false; });
+  track.addEventListener('pointercancel', () => { dragging = false; });
+}
+
+function initEventHandlers() {
+  // Sound toggle
+  document.getElementById('btn-sound-toggle').onclick = () => {
+    const next = !sound.enabled;
+    sound.setEnabled(next);
+    document.getElementById('btn-sound-toggle').textContent = next ? '🔊' : '🔇';
+    if (next) sound.playClick();
+  };
+
+  // Pagination
+  document.getElementById('btn-page-prev').onclick = () => {
+    sound.playClick();
+    if (state.hangarPage > 0) state.hangarPage--;
+    refreshOps();
+  };
+  document.getElementById('btn-page-next').onclick = () => {
+    sound.playClick();
+    const maxPage = Math.max(0, Math.ceil(state.fleet.length / 6) - 1);
+    if (state.hangarPage < maxPage) state.hangarPage++;
+    refreshOps();
+  };
+
+  // Header buttons
+  document.getElementById('btn-welfare').onclick = () => {
+    sound.playClick();
+    openWelfareModal(state, handleClaimGoal, handleClaimBonus);
+  };
+  document.getElementById('btn-menu').onclick = () => {
+    sound.playClick();
+    openGameMenuModal({
+      inFlight: false,
+      onResetSave: () => {
+        state = resetState();
+        refreshOps();
+      }
+    });
+  };
+
+  // Bottom bar
+  document.querySelectorAll('.ops-bottom-bar .nav-btn').forEach(btn => {
+    btn.onclick = () => {
+      sound.playClick();
+      const act = btn.dataset.action;
+      if (act === 'buy') openBuyAircraftModal(state, handleBuyAircraft);
+      else if (act === 'map') {
+        const plane = getPlane(state.selectedPlaneUid) || state.fleet[0];
+        openDestinationMapModal({
+          state,
+          plane,
+          readOnly: true,
+          onSelectDest: () => {},
+          onRefreshMissions: refreshMissions
+        });
+      } else if (act === 'crew') {
+        openCrewModal(state, (crewId) => {
+          const member = CREW_MEMBERS.find(m => m.id === crewId);
+          if (!member || state.hiredCrew.includes(crewId) || state.cash < member.cost) return;
+          state.cash -= member.cost;
+          state.hiredCrew.push(crewId);
+          sound.playSuccess();
+          saveState(state);
+          refreshOps();
+        });
+      } else if (act === 'hubs') {
+        openHubsModal(state, (hubId) => {
+          const city = getCityById(hubId);
+          if (!state.unlockedHubs.includes(hubId)) {
+            if (state.cash < city.hubPrice) return;
+            state.cash -= city.hubPrice;
+            state.unlockedHubs.push(hubId);
+          }
+          state.hubCityId = hubId;
+          sound.playSuccess();
+          saveState(state);
+          refreshOps();
+        });
+      } else if (act === 'bank') {
+        openBankModal(
+          state,
+          (amt) => {
+            state.cash += amt;
+            state.loans.push({ amount: amt });
+            sound.playSuccess();
+            saveState(state);
+            refreshOps();
+          },
+          () => {
+            const debt = state.loans.reduce((s, l) => s + l.amount, 0);
+            if (state.cash < debt || debt <= 0) return;
+            state.cash -= debt;
+            state.loans = [];
+            sound.playSuccess();
+            saveState(state);
+            refreshOps();
+          }
+        );
+      } else if (act === 'repair') {
+        openWorkshop(state.selectedPlaneUid || state.fleet[0].uid);
+      } else if (act === 'bonus') {
+        handleClaimBonus();
+      }
+    };
+  });
+
+  // Workshop buttons
+  document.getElementById('btn-workshop-back').onclick = () => {
+    sound.playClick();
+    switchScreen('ops');
+    refreshOps();
+  };
+  document.getElementById('btn-workshop-done').onclick = () => {
+    sound.playClick();
+    switchScreen('ops');
+    refreshOps();
+  };
+
+  // Flight Prep buttons
+  document.getElementById('btn-prep-back').onclick = () => {
+    sound.playClick();
+    switchScreen('ops');
+    refreshOps();
+  };
+  document.getElementById('btn-prep-change-dest').onclick = () => {
+    sound.playClick();
+    openDestinationMapModal({
+      state,
+      plane: activePrep.plane,
+      onSelectDest: (destCity) => openFlightPrep(activePrep.plane, destCity),
+      onRefreshMissions: refreshMissions
+    });
+  };
+  document.getElementById('btn-price-minus').onclick = () => {
+    sound.playClick();
+    const step = Math.max(10, Math.round(activePrep.baseTicketPrice * 0.05));
+    activePrep.ticketPrice = Math.max(step, activePrep.ticketPrice - step);
+    renderPrepUI();
+  };
+  document.getElementById('btn-price-plus').onclick = () => {
+    sound.playClick();
+    const step = Math.max(10, Math.round(activePrep.baseTicketPrice * 0.05));
+    activePrep.ticketPrice = Math.min(activePrep.baseTicketPrice * 2, activePrep.ticketPrice + step);
+    renderPrepUI();
+  };
+  document.getElementById('btn-toggle-meal').onclick = () => {
+    sound.playClick();
+    activePrep.mealEnabled = !activePrep.mealEnabled;
+    renderPrepUI();
+  };
+  document.getElementById('btn-fuel-minus').onclick = () => {
+    sound.playClick();
+    activePrep.totalFuelPct = Math.max(activePrep.existingFuelPct, activePrep.totalFuelPct - 5);
+    renderPrepUI();
+  };
+  document.getElementById('btn-fuel-plus').onclick = () => {
+    sound.playClick();
+    activePrep.totalFuelPct = Math.min(100, activePrep.totalFuelPct + 5);
+    renderPrepUI();
+  };
+  document.getElementById('btn-prep-launch').onclick = () => {
+    sound.playClick();
+    settlementShown = false;
+    launchFlight();
+  };
+
+  // Flight Controls
+  document.getElementById('btn-skip-boarding').onclick = () => {
+    if (activeFlight) finishBoarding(activeFlight);
+  };
+  document.getElementById('btn-start-engine').onclick = () => {
+    if (activeFlight) startEngines(activeFlight);
+  };
+
+  bindSlider('track-thrust', (val) => {
+    if (activeFlight && activeFlight.phase === 'flight' && activeFlight.fuel > 0) {
+      activeFlight.thrust = val;
+    }
+  });
+  bindSlider('track-spoiler', (val) => {
+    if (activeFlight && activeFlight.phase === 'flight') {
+      activeFlight.spoilers = val;
+    }
+  });
+
+  // Pitch up/down hold buttons
+  const upBtn = document.getElementById('btn-pitch-up');
+  const downBtn = document.getElementById('btn-pitch-down');
+  const setPitch = (dir, btn, on) => {
+    if (!activeFlight) return;
+    activeFlight.pitchInput = on ? dir : 0;
+    btn.classList.toggle('pressed', on);
+  };
+  upBtn.addEventListener('pointerdown', () => setPitch(1, upBtn, true));
+  upBtn.addEventListener('pointerup', () => setPitch(0, upBtn, false));
+  upBtn.addEventListener('pointerleave', () => setPitch(0, upBtn, false));
+  downBtn.addEventListener('pointerdown', () => setPitch(-1, downBtn, true));
+  downBtn.addEventListener('pointerup', () => setPitch(0, downBtn, false));
+  downBtn.addEventListener('pointerleave', () => setPitch(0, downBtn, false));
+
+  // System buttons
+  document.getElementById('btn-sys-meal').onclick = () => {
+    if (!activeFlight || activeFlight.mealState !== 'idle' || !activeFlight.mealEnabled) return;
+    activeFlight.mealState = 'serving';
+    activeFlight.mealTimer = 0;
+    showRadio(activeFlight, '乘务员: 现在开始供应餐食', 4.0);
+    sound.playChime();
+  };
+  document.getElementById('btn-sys-uturn').onclick = () => {
+    if (!activeFlight || !activeFlight.hasTakenOff) return;
+    activeFlight.headingReversed = !activeFlight.headingReversed;
+    sound.playChime();
+    const target = activeFlight.headingReversed ? activeFlight.origin.name : activeFlight.dest.name;
+    showRadio(activeFlight, `已掉头，当前飞往 ${target}`, 3.8);
+  };
+  document.getElementById('btn-sys-brake').onclick = () => {
+    if (!activeFlight) return;
+    activeFlight.brakesOn = !activeFlight.brakesOn;
+    sound.playClick();
+  };
+  document.getElementById('btn-sys-lights').onclick = () => {
+    if (!activeFlight) return;
+    activeFlight.lightsOn = !activeFlight.lightsOn;
+    sound.playClick();
+  };
+  document.getElementById('btn-sys-seatbelt').onclick = () => {
+    if (!activeFlight) return;
+    activeFlight.seatbeltOn = !activeFlight.seatbeltOn;
+    sound.playChime();
+  };
+  document.getElementById('btn-sys-flaps').onclick = () => {
+    if (!activeFlight) return;
+    activeFlight.flapsOn = !activeFlight.flapsOn;
+    sound.playClick();
+  };
+  document.getElementById('btn-sys-gear').onclick = () => {
+    if (!activeFlight || activeFlight.altitude <= 2) return;
+    activeFlight.gearDown = !activeFlight.gearDown;
+    sound.playClick();
+  };
+  document.getElementById('btn-sys-autopilot').onclick = () => {
+    if (!activeFlight || !activeFlight.hasAutopilot || !activeFlight.hasTakenOff) return;
+    activeFlight.autopilotOn = !activeFlight.autopilotOn;
+    activeFlight.autopilotTargetAlt = Math.max(1500, Math.round(activeFlight.altitude / 100) * 100);
+    sound.playChime();
+    showRadio(
+      activeFlight,
+      activeFlight.autopilotOn ? `自动驾驶已开启 · 保持 ${activeFlight.autopilotTargetAlt} 英尺` : '自动驾驶已关闭',
+      3.0
+    );
+  };
+
+  document.getElementById('btn-sim-speed').onclick = () => {
+    if (!activeFlight) return;
+    activeFlight.simSpeed = activeFlight.simSpeed === 1 ? 2 : activeFlight.simSpeed === 2 ? 4 : 1;
+    sound.playClick();
+  };
+
+  document.getElementById('btn-flight-pause').onclick = () => {
+    if (!activeFlight) return;
+    activeFlight.paused = true;
+    sound.playClick();
+    openGameMenuModal({
+      inFlight: true,
+      onResume: () => {
+        if (activeFlight) activeFlight.paused = false;
+      },
+      onAbortFlight: () => {
+        sound.stopEngine();
+        activeFlight = null;
+        switchScreen('ops');
+        refreshOps();
+      },
+      onResetSave: () => {
+        sound.stopEngine();
+        activeFlight = null;
+        state = resetState();
+        switchScreen('ops');
+        refreshOps();
+      }
+    });
+  };
+
+  // Keyboard flight shortcuts
+  window.addEventListener('keydown', (e) => {
+    if (currentScreen !== 'flight' || !activeFlight) return;
+    if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+      activeFlight.pitchInput = 1;
+      upBtn.classList.add('pressed');
+    } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+      activeFlight.pitchInput = -1;
+      downBtn.classList.add('pressed');
+    } else if (e.key === 'e' || e.key === 'E') {
+      if (activeFlight.phase === 'flight') activeFlight.thrust = Math.min(100, activeFlight.thrust + 10);
+    } else if (e.key === 'q' || e.key === 'Q') {
+      if (activeFlight.phase === 'flight') activeFlight.thrust = Math.max(0, activeFlight.thrust - 10);
+    } else if (e.key === 'g' || e.key === 'G') {
+      if (activeFlight.altitude > 2) activeFlight.gearDown = !activeFlight.gearDown;
+    } else if (e.key === 'f' || e.key === 'F') {
+      activeFlight.flapsOn = !activeFlight.flapsOn;
+    } else if (e.key === 'b' || e.key === 'B') {
+      activeFlight.brakesOn = !activeFlight.brakesOn;
+    } else if (e.key === 'l' || e.key === 'L') {
+      activeFlight.lightsOn = !activeFlight.lightsOn;
+    } else if (e.key === ' ') {
+      e.preventDefault();
+      if (activeFlight.phase === 'flight') activeFlight.spoilers = activeFlight.spoilers > 0 ? 0 : 100;
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    if (!activeFlight) return;
+    if (['ArrowUp', 'w', 'W', 'ArrowDown', 's', 'S'].includes(e.key)) {
+      activeFlight.pitchInput = 0;
+      upBtn.classList.remove('pressed');
+      downBtn.classList.remove('pressed');
+    }
+  });
+}
+
+function handleClaimGoal() {
+  const goal = GOALS[Math.min(state.goalIndex, GOALS.length - 1)];
+  if (state.reputation < goal.targetRep) return;
+  state.cash += goal.reward;
+  if (state.goalIndex < GOALS.length - 1) state.goalIndex++;
+  sound.playSuccess();
+  saveState(state);
+  refreshOps();
+}
+
+function handleClaimBonus() {
+  if (state.bonusClaims >= 3) {
+    alert('航线补贴已全部领取完毕！');
+    return;
+  }
+  state.cash += 30000;
+  state.bonusClaims += 1;
+  sound.playSuccess();
+  saveState(state);
+  refreshOps();
+}
+
+// =======================
+// MAIN ANIMATION LOOP
+// =======================
+const flightCanvases = {
+  world: document.getElementById('flight-canvas'),
+  airspeed: document.getElementById('canvas-airspeed'),
+  attitude: document.getElementById('canvas-attitude'),
+  radar: document.getElementById('canvas-radar'),
+  cabin: document.getElementById('canvas-cabin')
+};
+
+function tick(now) {
+  const dt = Math.min(0.1, (now - lastTick) / 1000);
+  lastTick = now;
+
+  // Passive auto-route income tick
+  let autoEarned = false;
+  for (const plane of state.fleet) {
+    if (plane.autoRoute) {
+      plane.autoRoute.timer += dt;
+      if (plane.autoRoute.timer >= 20) {
+        plane.autoRoute.timer = 0;
+        const m = AIRCRAFT_MODELS[plane.modelId];
+        const profit = Math.round(m.seats * 0.65 * m.baseTicketPrice * 0.25);
+        state.cash += profit;
+        plane.flights += 1;
+        plane.passengersCarried += Math.round(m.seats * 0.65);
+        autoEarned = true;
+      }
+    }
+  }
+  if (autoEarned) {
+    saveState(state);
+    if (currentScreen === 'ops') refreshOps();
+  }
+
+  if (currentScreen === 'workshop' && activeWorkshopPlaneUid) {
+    const plane = getPlane(activeWorkshopPlaneUid);
+    if (plane) {
+      renderWorkshopCanvas(plane, AIRCRAFT_MODELS[plane.modelId], repairAnim, document.getElementById('workshop-canvas'));
+    }
+  }
+
+  if (currentScreen === 'flight' && activeFlight) {
+    stepFlight(activeFlight, dt);
+    renderFlightFrame(activeFlight, flightCanvases);
+    syncFlightControlsUI();
+
+    if (
+      (activeFlight.phase === 'landed') ||
+      (activeFlight.phase === 'crashed' && activeFlight.crashTimer > 1.8)
+    ) {
+      handleFlightEnd(activeFlight);
+    }
+  }
+
+  requestAnimationFrame(tick);
+}
+
+initEventHandlers();
+refreshOps();
+requestAnimationFrame(tick);

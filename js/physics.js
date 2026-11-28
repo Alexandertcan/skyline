@@ -1,0 +1,730 @@
+// 2D Flight Simulation Physics, Events, Weather, and Settlement Logic
+
+import { sound } from './audio.js';
+
+export function createFlightSession({ plane, model, origin, dest, flightConfig, hiredCrew, mission }) {
+  const distKm = flightConfig.distanceKm;
+  const hasCaptain = hiredCrew.includes('captain_lin');
+  const hasCopilot = hiredCrew.includes('copilot_su');
+  const hasPurser = hiredCrew.includes('purser_chen');
+  const hasRadarPro = plane.upgrades.includes('radar_pro');
+  const hasEcoEngine = plane.upgrades.includes('eco_engine');
+  const hasAutopilot = plane.upgrades.includes('autopilot');
+
+  // Generate 1-2 weather cells along the route
+  const storms = [];
+  if (distKm > 180) {
+    const stormPos = Math.round(distKm * (0.35 + Math.random() * 0.25));
+    storms.push({
+      atDistFromOrigin: stormPos,
+      widthKm: 28 + Math.random() * 18,
+      severity: Math.random() < 0.55 ? 'thunderstorm' : 'turbulence',
+      warned: false
+    });
+  }
+  if (distKm > 420 && Math.random() < 0.65) {
+    storms.push({
+      atDistFromOrigin: Math.round(distKm * (0.68 + Math.random() * 0.14)),
+      widthKm: 22 + Math.random() * 14,
+      severity: 'turbulence',
+      warned: false
+    });
+  }
+
+  return {
+    plane,
+    model,
+    origin,
+    dest,
+    mission,
+    hasCaptain,
+    hasCopilot,
+    hasPurser,
+    hasRadarPro,
+    hasEcoEngine,
+    hasAutopilot,
+
+    // Phase: 'boarding' | 'ready' | 'flight' | 'crashed' | 'landed'
+    phase: 'boarding',
+    boardingProgress: 0,
+    boardingDuration: 6.5, // seconds unless skipped
+
+    // Route & time
+    totalDistKm: distKm,
+    traveledKm: 0,
+    headingReversed: false,
+    simSpeed: 1,
+    paused: false,
+    flightTimeSec: 0,
+
+    // Aircraft kinematics
+    xWorldPx: 0,
+    airspeed: 0,       // knots
+    altitude: 0,       // feet
+    vspeed: 0,         // ft/min
+    pitch: 0,          // degrees (+ up, - down)
+    pitchInput: 0,     // -1, 0, +1
+    thrust: 0,         // 0..100
+    spoilers: 0,       // 0..100
+    fuel: flightConfig.totalFuelPct,
+    fuelLoadedCost: flightConfig.fuelCost,
+    ticketPrice: flightConfig.ticketPrice,
+    passengers: flightConfig.passengers,
+    mealEnabled: flightConfig.mealEnabled,
+    mealCost: flightConfig.mealCost,
+    crewCost: flightConfig.crewCost,
+    landingFee: flightConfig.landingFee,
+
+    // Systems
+    seatbeltOn: true,
+    flapsOn: true,
+    gearDown: true,
+    gearAnim: 1,       // 1 = down, 0 = up
+    brakesOn: true,
+    lightsOn: false,
+    autopilotOn: false,
+    autopilotTargetAlt: 5000,
+    mealState: 'idle', // 'idle' | 'serving' | 'done'
+    mealTimer: 0,
+
+    // Environment
+    timeOfDay: flightConfig.timeOfDay, // 'day' | 'dusk' | 'night'
+    windKt: flightConfig.windKt,       // + tailwind, - headwind
+    wetRunway: flightConfig.wetRunway,
+    storms,
+    inTurbulence: false,
+    inStorm: false,
+    lightningAlpha: 0,
+
+    // State flags & callouts
+    hasTakenOff: false,
+    atcClimbDone: false,
+    stretchPrompted: false,
+    descentPrompted: false,
+    landingCleared: false,
+    wetWarned: false,
+    lightsPrompted: false,
+    sinkWarnCooldown: 0,
+    stallWarnCooldown: 0,
+    overspeedWarnCooldown: 0,
+    unbeltInjuryCooldown: 0,
+    seatbeltCruisePenaltySec: 0,
+
+    // Emergency
+    emergencyActive: false,
+    emergencyTriggered: false,
+    emergencyTimer: hasPurser ? 190 : 150,
+    emergencyTargetSec: hasPurser ? 190 : 150,
+    emergencyThresholdKm: distKm * (0.45 + Math.random() * 0.2),
+
+    // Cabin & satisfaction
+    satisfaction: 100,
+    injuredPax: 0,
+    attendantX: 0.18, // normalized 0..1 inside cabin
+    attendantDir: 1,
+
+    // Touchdown metrics
+    touchdownSpeed: 0,
+    touchdownSinkRate: 0,
+    touchdownRecorded: false,
+    crashReason: '',
+    crashTimer: 0,
+    smokeParticles: [],
+    fireParticles: [],
+
+    // UI Radio Banner
+    radioText: '',
+    radioTimer: 0,
+    warningText: '',
+    warningTimer: 0
+  };
+}
+
+export function showRadio(sim, text, duration = 4.2) {
+  sim.radioText = text;
+  sim.radioTimer = duration;
+}
+
+export function showWarning(sim, text, duration = 1.8) {
+  sim.warningText = text;
+  sim.warningTimer = duration;
+}
+
+export function getRemainingKm(sim) {
+  if (!sim.headingReversed) {
+    return Math.max(0, sim.totalDistKm - sim.traveledKm);
+  }
+  return Math.max(0, sim.traveledKm);
+}
+
+export function stepFlight(sim, rawDt) {
+  if (sim.paused) return;
+  const dt = Math.min(0.05, rawDt) * sim.simSpeed;
+
+  // Timers
+  if (sim.radioTimer > 0) {
+    sim.radioTimer -= rawDt;
+    if (sim.radioTimer <= 0) sim.radioText = '';
+  }
+  if (sim.warningTimer > 0) {
+    sim.warningTimer -= rawDt;
+    if (sim.warningTimer <= 0) sim.warningText = '';
+  }
+  if (sim.lightningAlpha > 0) {
+    sim.lightningAlpha = Math.max(0, sim.lightningAlpha - rawDt * 2.5);
+  }
+
+  // Boarding phase
+  if (sim.phase === 'boarding') {
+    sim.boardingProgress += rawDt / sim.boardingDuration;
+    if (sim.boardingProgress >= 1) {
+      finishBoarding(sim);
+    }
+    return;
+  }
+
+  if (sim.phase === 'ready') {
+    // Waiting for user to click "启动发动机"
+    return;
+  }
+
+  if (sim.phase === 'crashed') {
+    sim.crashTimer += rawDt;
+    updateCrashParticles(sim, rawDt);
+    return;
+  }
+
+  if (sim.phase === 'landed') return;
+
+  // Active flight phase
+  sim.flightTimeSec += dt;
+  const model = sim.model;
+
+  // Gear animation
+  const targetGear = sim.gearDown ? 1 : 0;
+  sim.gearAnim += (targetGear - sim.gearAnim) * Math.min(1, dt * 3.5);
+
+  // Check fuel
+  const burnMult = (sim.hasEcoEngine ? 0.85 : 1) * (sim.hasCaptain ? 0.92 : 1);
+  if (sim.fuel > 0 && sim.thrust > 0) {
+    // Burn proportional to thrust and distance/time
+    const burnPerSec = (0.045 + (sim.thrust / 100) * 0.17) * model.fuelBurnFactor * burnMult;
+    sim.fuel = Math.max(0, sim.fuel - burnPerSec * dt);
+  }
+  if (sim.fuel <= 0) {
+    sim.thrust = 0;
+    if (sim.altitude > 50) {
+      showWarning(sim, '燃油耗尽! 引擎熄火!', 1.2);
+    }
+  }
+
+  // Check active storm/turbulence cell
+  const posFromOrigin = sim.traveledKm;
+  let inStorm = false;
+  let inTurb = false;
+  for (const st of sim.storms) {
+    const distAhead = sim.headingReversed
+      ? posFromOrigin - st.atDistFromOrigin
+      : st.atDistFromOrigin - posFromOrigin;
+    const warnDist = sim.hasRadarPro ? 32 : 18;
+    if (!st.warned && distAhead > 0 && distAhead < warnDist && sim.hasTakenOff) {
+      st.warned = true;
+      const eta = Math.max(3, Math.round(distAhead / Math.max(1.2, sim.airspeed * 0.0075)));
+      if (st.severity === 'thunderstorm') {
+        showRadio(sim, `雷达: 距雷暴 ${eta} 秒`, 4.5);
+        sound.playWarning();
+      } else {
+        showRadio(sim, '航路上有微弱气流', 4.0);
+      }
+    }
+    if (Math.abs(posFromOrigin - st.atDistFromOrigin) < st.widthKm * 0.5 && sim.altitude > 800 && sim.altitude < 11500) {
+      if (st.severity === 'thunderstorm') inStorm = true;
+      else inTurb = true;
+    }
+  }
+  if (inStorm && !sim.inStorm) {
+    showRadio(sim, '遇到颠簸!', 3.2);
+    if (!sim.seatbeltOn) sound.playWarning();
+  }
+  sim.inStorm = inStorm;
+  sim.inTurbulence = inStorm || inTurb;
+
+  if (sim.inStorm && Math.random() < dt * 0.7) {
+    sim.lightningAlpha = 0.85;
+  }
+
+  // Emergency event (medical emergency once mid-flight)
+  if (
+    sim.hasTakenOff &&
+    !sim.emergencyTriggered &&
+    sim.totalDistKm > 250 &&
+    sim.traveledKm >= sim.emergencyThresholdKm &&
+    getRemainingKm(sim) > 130 &&
+    Math.random() < 0.65
+  ) {
+    sim.emergencyTriggered = true;
+    sim.emergencyActive = true;
+    showRadio(
+      sim,
+      `有乘客身体不适，乘务员正在照料。请在${sim.emergencyTargetSec}秒内着陆（也可返回${sim.origin.name}，无惩罚）`,
+      7.0
+    );
+    sound.playChime();
+  } else if (sim.hasTakenOff && !sim.emergencyTriggered && sim.traveledKm > sim.emergencyThresholdKm + 15) {
+    sim.emergencyTriggered = true; // won't trigger this flight
+  }
+
+  if (sim.emergencyActive) {
+    sim.emergencyTimer = Math.max(0, sim.emergencyTimer - dt);
+    if (sim.emergencyTimer <= 0) {
+      sim.satisfaction = Math.max(0, sim.satisfaction - dt * 1.5);
+    }
+  }
+
+  // Pitch control & autopilot
+  if (sim.altitude <= 2) {
+    // On ground
+    if (sim.pitchInput > 0 && sim.airspeed >= (sim.flapsOn ? 85 : 105)) {
+      sim.pitch = Math.min(16, sim.pitch + 16 * dt);
+    } else if (sim.pitch > 0 && sim.airspeed < 85) {
+      sim.pitch = Math.max(0, sim.pitch - 25 * dt);
+    } else if (sim.pitchInput <= 0) {
+      sim.pitch = Math.max(0, sim.pitch - 28 * dt);
+    }
+  } else {
+    // Airborne
+    if (sim.pitchInput !== 0) {
+      sim.autopilotOn = false;
+      sim.pitch += sim.pitchInput * 14 * dt;
+    } else if (sim.autopilotOn && sim.hasAutopilot) {
+      const altErr = sim.autopilotTargetAlt - sim.altitude;
+      const desiredPitch = Math.max(-10, Math.min(12, altErr * 0.012));
+      sim.pitch += (desiredPitch - sim.pitch) * Math.min(1, dt * 2.5);
+    } else {
+      // Gentle aerodynamic trim damping toward shallow glide/level
+      const trimTarget = sim.thrust > 55 ? 0.4 : -2.2;
+      sim.pitch += (trimTarget - sim.pitch) * Math.min(1, dt * 0.22);
+    }
+
+    // Turbulence buffeting
+    if (sim.inTurbulence) {
+      const bump = (Math.sin(sim.flightTimeSec * 9.5) + Math.cos(sim.flightTimeSec * 14)) * (sim.inStorm ? 3.5 : 1.5);
+      sim.pitch += bump * dt;
+    }
+
+    sim.pitch = Math.max(-20, Math.min(22, sim.pitch));
+  }
+
+  // Airspeed physics
+  const thrustAccel = (sim.thrust / 100) * 34; // max ~34 kt/s thrust force
+  const flapDrag = sim.flapsOn ? 0.022 : 0;
+  const gearDrag = sim.gearAnim * 0.016;
+  const spoilerDrag = (sim.spoilers / 100) * 0.09;
+  const baseDrag = 0.072 + flapDrag + gearDrag + spoilerDrag;
+  const dragDecel = sim.airspeed * baseDrag;
+  const pitchGravity = Math.sin((sim.pitch * Math.PI) / 180) * 18;
+  const groundBrakeDecel = sim.altitude <= 2 && sim.brakesOn ? (sim.wetRunway ? 18 : 34) : 0;
+  const groundFriction = sim.altitude <= 2 ? 2.5 : 0;
+
+  const netAccel = thrustAccel - dragDecel - pitchGravity - groundBrakeDecel - groundFriction;
+  sim.airspeed = Math.max(0, Math.min(520, sim.airspeed + netAccel * dt));
+
+  // Stall & Lift
+  const currentStall = sim.flapsOn ? model.flapStallSpeed : model.stallSpeed;
+  const isStalling = sim.altitude > 20 && sim.airspeed < currentStall;
+
+  if (sim.altitude <= 2) {
+    // On ground: liftoff check
+    const rotateSpeed = sim.flapsOn ? 92 : 112;
+    if (sim.airspeed >= rotateSpeed && sim.pitch > 2.2) {
+      sim.altitude = 5;
+      sim.vspeed = 450;
+      if (!sim.hasTakenOff) {
+        sim.hasTakenOff = true;
+        showRadio(sim, '起飞了!', 2.8);
+        sound.playChime();
+      }
+    } else {
+      sim.altitude = 0;
+      sim.vspeed = 0;
+    }
+  } else {
+    // Airborne vertical speed (ft/min)
+    const pitchRad = (sim.pitch * Math.PI) / 180;
+    const flapLiftBonus = sim.flapsOn ? 320 : 0;
+    const spoilerSink = (sim.spoilers / 100) * 1150;
+    const speedLiftRatio = Math.min(1.25, sim.airspeed / Math.max(90, currentStall + 18));
+    let targetVs = sim.airspeed * Math.sin(pitchRad) * 102 * model.climbRateFactor + flapLiftBonus * speedLiftRatio - spoilerSink;
+
+    if (isStalling) {
+      const deficit = currentStall - sim.airspeed;
+      targetVs -= deficit * 65 + 750;
+      sim.pitch = Math.max(-18, sim.pitch - 8 * dt);
+      sim.stallWarnCooldown -= rawDt;
+      if (sim.stallWarnCooldown <= 0) {
+        showWarning(sim, '失速!', 1.2);
+        sound.playWarning();
+        sim.stallWarnCooldown = 1.4;
+      }
+    }
+
+    if (sim.inTurbulence) {
+      targetVs += Math.sin(sim.flightTimeSec * 7.2) * (sim.inStorm ? 550 : 220);
+    }
+
+    sim.vspeed += (targetVs - sim.vspeed) * Math.min(1, dt * 3.0);
+    sim.altitude += (sim.vspeed / 60) * dt;
+    sim.altitude = Math.min(16000, sim.altitude);
+  }
+
+  // Overspeed check
+  const maxSafe = sim.gearDown || sim.flapsOn ? 235 : model.maxSpeed;
+  if (sim.altitude > 10 && sim.airspeed > maxSafe) {
+    sim.overspeedWarnCooldown -= rawDt;
+    if (sim.overspeedWarnCooldown <= 0) {
+      showWarning(sim, sim.gearDown || sim.flapsOn ? '襟翼/起落架超速! 请收起' : '超速!', 1.3);
+      sound.playWarning();
+      sim.overspeedWarnCooldown = 1.8;
+    }
+  }
+
+  // Distance progression
+  const effectiveWind = sim.headingReversed ? -sim.windKt : sim.windKt;
+  const groundSpeed = Math.max(0, sim.airspeed + effectiveWind * 0.45);
+  const kmPerSec = groundSpeed * 0.0076;
+  const deltaKm = kmPerSec * dt;
+  sim.xWorldPx += groundSpeed * 1.4 * dt;
+
+  if (!sim.headingReversed) {
+    sim.traveledKm += deltaKm;
+  } else {
+    sim.traveledKm -= deltaKm;
+  }
+
+  const remKm = getRemainingKm(sim);
+
+  // Audio engine update
+  sound.updateEngine(sim.thrust, sim.airspeed);
+
+  // Contextual Radio & Cabin Logic
+  updateCalloutsAndCabin(sim, dt, rawDt, remKm);
+
+  // Touchdown / Runway checks
+  if (sim.altitude <= 0) {
+    handleGroundContact(sim, remKm);
+  }
+}
+
+function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
+  // Climb ATC greeting
+  if (sim.hasTakenOff && !sim.atcClimbDone && sim.altitude > 2800) {
+    sim.atcClimbDone = true;
+    showRadio(sim, `塔台 ${sim.origin.name}: 请联系塔台，祝飞行顺利`, 4.2);
+  }
+
+  // Passengers want to walk in calm cruise
+  if (
+    sim.hasTakenOff &&
+    !sim.stretchPrompted &&
+    sim.altitude > 3200 &&
+    !sim.inTurbulence &&
+    sim.seatbeltOn &&
+    remKm > 140
+  ) {
+    sim.stretchPrompted = true;
+    showRadio(sim, '乘客想起来活动，可以关闭安全带指示灯', 4.5);
+  }
+
+  // Seatbelt penalty / injury logic
+  if (sim.hasTakenOff && sim.altitude > 10) {
+    if (!sim.seatbeltOn && (sim.inTurbulence || sim.altitude < 1200 || Math.abs(sim.vspeed) > 2200)) {
+      sim.unbeltInjuryCooldown -= dt;
+      if (sim.unbeltInjuryCooldown <= 0) {
+        const newlyInjured = Math.min(sim.passengers - sim.injuredPax, Math.max(1, Math.round(sim.passengers * 0.04)));
+        if (newlyInjured > 0) {
+          sim.injuredPax += newlyInjured;
+          sim.satisfaction = Math.max(0, sim.satisfaction - 8);
+          showWarning(sim, `${newlyInjured} 名乘客因未系安全带磕伤! 请打开安全带指示灯`, 2.5);
+          sound.playWarning();
+        }
+        sim.unbeltInjuryCooldown = 8;
+      }
+    } else if (sim.seatbeltOn && sim.stretchPrompted && !sim.inTurbulence && remKm > 120 && sim.altitude > 3000) {
+      sim.seatbeltCruisePenaltySec += dt;
+      if (sim.seatbeltCruisePenaltySec > 16) {
+        sim.satisfaction = Math.max(40, sim.satisfaction - dt * 0.25);
+      }
+    }
+  }
+
+  // Meal service progress
+  if (sim.mealState === 'serving') {
+    sim.mealTimer += dt;
+    sim.attendantX += sim.attendantDir * dt * 0.16;
+    if (sim.attendantX > 0.78) sim.attendantDir = -1;
+    if (sim.attendantX < 0.15) sim.attendantDir = 1;
+    if (sim.mealTimer >= 14) {
+      sim.mealState = 'done';
+      const bonus = sim.hasPurser ? 12 : 7;
+      sim.satisfaction = Math.min(100, sim.satisfaction + bonus);
+      showRadio(sim, '餐食已发放，乘客满意度提升', 4.0);
+      sound.playChime();
+    }
+  } else if (sim.seatbeltOn) {
+    sim.attendantX = 0.14;
+  } else {
+    // Gentle stroll in cabin
+    sim.attendantX = 0.18 + (Math.sin(sim.flightTimeSec * 0.4) * 0.5 + 0.5) * 0.35;
+  }
+
+  // Descent clearance
+  const targetCity = sim.headingReversed ? sim.origin : sim.dest;
+  if (sim.hasTakenOff && !sim.descentPrompted && remKm < Math.min(260, sim.totalDistKm * 0.48)) {
+    sim.descentPrompted = true;
+    showRadio(sim, `空中管制: 可开始下降，飞往${targetCity.name}`, 4.5);
+  }
+
+  // Landing clearance & wet runway warning
+  if (sim.hasTakenOff && !sim.landingCleared && remKm < 58) {
+    sim.landingCleared = true;
+    showRadio(sim, `塔台 ${targetCity.name}: 可以着陆`, 4.5);
+    sound.playChime();
+  }
+  if (sim.landingCleared && sim.wetRunway && !sim.wetWarned && remKm < 42) {
+    sim.wetWarned = true;
+    showRadio(sim, `降雨: ${targetCity.name}的跑道会湿滑`, 4.5);
+  }
+
+  // Copilot approach reminders
+  if (sim.hasTakenOff && remKm < 90 && sim.altitude < 3400) {
+    if (!sim.seatbeltOn && !sim.lightsPrompted) {
+      showRadio(sim, '副驾驶: 打开安全带指示灯', 3.5);
+    }
+    if (!sim.lightsOn && !sim.lightsPrompted) {
+      sim.lightsPrompted = true;
+      setTimeout(() => {
+        if (sim.phase === 'flight' && !sim.lightsOn) {
+          showRadio(sim, '副驾驶: 打开着陆灯', 3.5);
+        }
+      }, 2200);
+    }
+  }
+
+  // Sink rate warning near ground
+  if (sim.hasTakenOff && sim.altitude > 20 && sim.altitude < 2200 && sim.vspeed < -1650) {
+    sim.sinkWarnCooldown -= rawDt;
+    if (sim.sinkWarnCooldown <= 0) {
+      showRadio(sim, '副驾驶: 下降太快! 抬高机头!', 2.4);
+      sound.playWarning();
+      sim.sinkWarnCooldown = 2.8;
+    }
+  }
+}
+
+function handleGroundContact(sim, remKm) {
+  sim.altitude = 0;
+
+  // Before takeoff: still on departure runway
+  if (!sim.hasTakenOff) {
+    if (sim.traveledKm > 4.5) {
+      triggerCrash(sim, '起飞滑跑冲出跑道');
+    }
+    return;
+  }
+
+  // Landed back at or at destination runway zone
+  const inRunwayZone = remKm <= 3.2 && remKm >= -1.2;
+
+  if (!inRunwayZone) {
+    triggerCrash(sim, remKm > 3.2 ? '未抵达跑道提前坠地' : '冲出跑道末端');
+    return;
+  }
+
+  if (!sim.touchdownRecorded) {
+    sim.touchdownRecorded = true;
+    sim.touchdownSpeed = Math.round(sim.airspeed);
+    sim.touchdownSinkRate = Math.round(Math.abs(sim.vspeed));
+
+    if (!sim.gearDown) {
+      triggerCrash(sim, '未放下起落架');
+      return;
+    }
+
+    const maxSink = sim.hasCaptain ? 1680 : 1520;
+    if (sim.touchdownSinkRate > maxSink || sim.touchdownSpeed > 220) {
+      triggerCrash(sim, '触地冲击过大');
+      return;
+    }
+
+    if (!sim.seatbeltOn) {
+      const unbeltHurt = Math.max(1, Math.round(sim.passengers * 0.25));
+      sim.injuredPax = Math.min(sim.passengers, sim.injuredPax + unbeltHurt);
+      sim.satisfaction = Math.max(0, sim.satisfaction - 35);
+      showRadio(sim, `${unbeltHurt} 名乘客受伤·地点: 着陆阶段! 安全带指示灯未打开`, 4.0);
+    } else if (sim.touchdownSinkRate > 1050) {
+      sim.satisfaction = Math.max(0, sim.satisfaction - 15);
+      showRadio(sim, '重着陆! 请开启刹车与扰流板减速', 3.5);
+    } else {
+      showRadio(sim, '平稳接地! 请刹车停稳飞机', 3.5);
+    }
+    sound.playChime();
+  }
+
+  // Rolling out on destination runway
+  if (remKm < -1.2) {
+    triggerCrash(sim, '着陆后刹车不及冲出跑道');
+    return;
+  }
+
+  if (sim.airspeed <= 18) {
+    sim.phase = 'landed';
+    sound.stopEngine();
+    sound.playSuccess();
+  }
+}
+
+function triggerCrash(sim, reason) {
+  sim.phase = 'crashed';
+  sim.crashReason = reason;
+  sim.touchdownSpeed = sim.touchdownSpeed || Math.round(sim.airspeed);
+  sim.touchdownSinkRate = sim.touchdownSinkRate || Math.round(Math.abs(sim.vspeed));
+  if (!sim.seatbeltOn) {
+    sim.injuredPax = sim.passengers;
+  }
+  sim.satisfaction = 0;
+  sound.stopEngine();
+  sound.playCrash();
+}
+
+function updateCrashParticles(sim, dt) {
+  for (let i = 0; i < 4; i++) {
+    sim.fireParticles.push({
+      x: (Math.random() - 0.5) * 110,
+      y: -Math.random() * 12,
+      vx: (Math.random() - 0.5) * 28,
+      vy: -40 - Math.random() * 65,
+      size: 16 + Math.random() * 24,
+      life: 0.7 + Math.random() * 0.6,
+      maxLife: 1.2
+    });
+  }
+  sim.fireParticles.forEach(p => {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life -= dt;
+  });
+  sim.fireParticles = sim.fireParticles.filter(p => p.life > 0).slice(-90);
+}
+
+export function finishBoarding(sim) {
+  sim.phase = 'ready';
+  showRadio(sim, `塔台 ${sim.origin.name}: 可以起飞，跑道畅通`, 8);
+  sound.playChime();
+}
+
+export function startEngines(sim) {
+  if (sim.phase !== 'ready') return;
+  sim.phase = 'flight';
+  sim.brakesOn = false;
+  sim.thrust = 100;
+  sound.startEngine();
+  sound.playClick();
+  showRadio(sim, '发动机已启动! 加速滑跑后点击「抬高机头」', 4.5);
+}
+
+export function computeGlideSlopeDots(sim) {
+  const remKm = getRemainingKm(sim);
+  if (remKm <= 0.1 || remKm > 95) return null;
+  const idealAlt = remKm * 165; // ~3 degree glide path
+  const diff = sim.altitude - idealAlt;
+  const ratio = diff / Math.max(220, idealAlt * 0.35);
+  // Returns count of white dots (0..4): 2 white 2 red = on glidepath
+  if (ratio > 0.75) return 4;
+  if (ratio > 0.25) return 3;
+  if (ratio > -0.25) return 2;
+  if (ratio > -0.75) return 1;
+  return 0;
+}
+
+export function computeFlightSettlement(sim) {
+  const crashed = sim.phase === 'crashed';
+  const landedCity = sim.headingReversed ? sim.origin : sim.dest;
+  const isDivert = sim.headingReversed;
+
+  if (crashed) {
+    const injuryCost = sim.injuredPax * 800;
+    const mealExpense = sim.mealEnabled ? sim.passengers * 5 : 0;
+    const net = -(sim.fuelLoadedCost + sim.crewCost + mealExpense + injuryCost);
+    return {
+      crashed: true,
+      reason: sim.crashReason,
+      touchdownSpeed: sim.touchdownSpeed,
+      touchdownSinkRate: sim.touchdownSinkRate,
+      satisfaction: 0,
+      mealServed: sim.mealState === 'done',
+      injuredPax: sim.injuredPax,
+      insured: sim.plane.insured,
+      ticketRevenue: 0,
+      fuelCost: sim.fuelLoadedCost,
+      crewCost: sim.crewCost,
+      mealExpense,
+      injuryCost,
+      landingFee: 0,
+      missionBonus: 0,
+      netProfit: net,
+      repChange: -20,
+      salvageValue: sim.model.salvageValue,
+      insurancePayout: sim.plane.insured ? Math.round(sim.model.price * 0.85) : 0
+    };
+  }
+
+  const ticketRevenue = isDivert ? 0 : sim.passengers * sim.ticketPrice;
+  const mealExpense = sim.mealEnabled ? sim.passengers * 5 : 0;
+  const injuryCost = sim.injuredPax * 400;
+  const missionBonus =
+    !isDivert && sim.mission && sim.mission.cityId === landedCity.id
+      ? sim.mission.bonus
+      : 0;
+
+  const netProfit =
+    ticketRevenue +
+    missionBonus -
+    sim.fuelLoadedCost -
+    sim.crewCost -
+    mealExpense -
+    injuryCost -
+    sim.landingFee;
+
+  let smoothness = '平稳着陆';
+  if (sim.touchdownSinkRate < 550) smoothness = '完美着陆';
+  else if (sim.touchdownSinkRate > 1050) smoothness = '重着陆';
+
+  const sat = Math.round(sim.satisfaction);
+  const repGain = isDivert
+    ? 2
+    : Math.max(1, Math.round((sat / 100) * 10 + (smoothness === '完美着陆' ? 4 : 1)));
+
+  const wear = smoothness === '重着陆' ? 14 : 6;
+
+  return {
+    crashed: false,
+    isDivert,
+    landedCity,
+    smoothness,
+    touchdownSpeed: sim.touchdownSpeed,
+    touchdownSinkRate: sim.touchdownSinkRate,
+    satisfaction: sat,
+    mealServed: sim.mealState === 'done',
+    injuredPax: sim.injuredPax,
+    ticketRevenue,
+    fuelCost: sim.fuelLoadedCost,
+    crewCost: sim.crewCost,
+    mealExpense,
+    injuryCost,
+    landingFee: sim.landingFee,
+    missionBonus,
+    netProfit,
+    repChange: repGain,
+    wear
+  };
+}
