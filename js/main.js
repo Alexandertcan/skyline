@@ -663,7 +663,7 @@ function bindSlider(trackId, onChange) {
 }
 
 function updateSoundButtonLabel() {
-  const label = sound.mode === 'realistic' ? '🎧 音效: 真实航空' : sound.mode === 'arcade' ? '🎵 音效: 经典' : '🔇 音效: 静音';
+  const label = sound.mode === 'realistic' ? '🎧 音效: 1:1真机' : sound.mode === 'arcade' ? '🎵 音效: 经典' : '🔇 音效: 静音';
   const opsBtn = document.getElementById('btn-sound-toggle');
   if (opsBtn) opsBtn.textContent = label;
   const flBtn = document.getElementById('btn-flight-sound');
@@ -919,7 +919,8 @@ function initEventHandlers() {
     if (!activeFlight || !activeFlight.hasAutopilot || !activeFlight.hasTakenOff) return;
     activeFlight.autopilotOn = !activeFlight.autopilotOn;
     activeFlight.autopilotTargetAlt = Math.max(1500, Math.round(activeFlight.altitude / 100) * 100);
-    sound.playChime();
+    if (activeFlight.autopilotOn) sound.playChime();
+    else sound.playAutopilotDisconnect();
     showRadio(
       activeFlight,
       activeFlight.autopilotOn ? `自动驾驶已开启 · 保持 ${activeFlight.autopilotTargetAlt} 英尺` : '自动驾驶已关闭',

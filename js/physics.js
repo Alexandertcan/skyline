@@ -133,8 +133,9 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
     fireParticles: [],
 
     // Radio & GPWS Callout trackers
-    calloutMarks: { 500: false, 300: false, 200: false, 100: false, 50: false, 30: false, 20: false, 10: false, retard: false },
+    calloutMarks: { 1000: false, 500: false, 400: false, 300: false, 200: false, 100: false, 50: false, 40: false, 30: false, 20: false, 10: false, 5: false, retard: false },
     terrainWarnCooldown: 0,
+    gearWarnCooldown: 0,
 
     // UI Radio Banner
     radioText: '',
@@ -416,7 +417,8 @@ export function stepFlight(sim, rawDt) {
     spoilersPct: sim.spoilers,
     inTurbulence: sim.inTurbulence,
     inStorm: sim.inStorm,
-    raining: sim.wetRunway && remKm < 38
+    raining: sim.wetRunway && remKm < 38,
+    onGround: sim.altitude <= 2
   });
 
   // Contextual Radio & Cabin Logic
@@ -540,28 +542,42 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
     }
   }
 
+  // Too Low Gear GPWS alert near destination runway
+  if (sim.hasTakenOff && remKm < 16 && sim.altitude > 40 && sim.altitude < 650 && !sim.gearDown && sim.vspeed < -100) {
+    sim.gearWarnCooldown -= rawDt;
+    if (sim.gearWarnCooldown <= 0) {
+      showWarning(sim, 'TOO LOW GEAR! 请立即放下起落架!', 2.4);
+      sound.playTooLowGear();
+      sim.gearWarnCooldown = 3.2;
+    }
+  }
+
   // Radio Altimeter GPWS Callouts on final approach
-  if (sim.hasTakenOff && remKm < 22 && sim.vspeed < -80) {
+  if (sim.hasTakenOff && remKm < 26 && sim.vspeed < -80) {
     const marks = [
-      { alt: 500, key: 500, label: 'Five hundred' },
-      { alt: 300, key: 300, label: 'Three hundred' },
-      { alt: 200, key: 200, label: 'Two hundred' },
-      { alt: 100, key: 100, label: 'One hundred' },
-      { alt: 50, key: 50, label: 'Fifty' },
-      { alt: 30, key: 30, label: 'Thirty' },
-      { alt: 20, key: 20, label: 'Twenty' },
-      { alt: 10, key: 10, label: 'Ten' }
+      { alt: 1000, key: 1000 },
+      { alt: 500, key: 500 },
+      { alt: 400, key: 400 },
+      { alt: 300, key: 300 },
+      { alt: 200, key: 200 },
+      { alt: 100, key: 100 },
+      { alt: 50, key: 50 },
+      { alt: 40, key: 40 },
+      { alt: 30, key: 30 },
+      { alt: 20, key: 20 },
+      { alt: 10, key: 10 },
+      { alt: 5, key: 5 }
     ];
     for (const m of marks) {
       if (!sim.calloutMarks[m.key] && sim.altitude <= m.alt && sim.altitude > m.alt - 45) {
         sim.calloutMarks[m.key] = true;
-        sound.playAltitudeCallout(m.label);
+        sound.playAltitudeCallout(m.key);
         break;
       }
     }
     if (!sim.calloutMarks.retard && sim.altitude <= 25 && sim.thrust > 25) {
       sim.calloutMarks.retard = true;
-      sound.playAltitudeCallout('Retard');
+      sound.playAltitudeCallout('retard');
     }
   }
 }

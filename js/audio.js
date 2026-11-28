@@ -1,6 +1,19 @@
-// Comprehensive Realistic Aviation Audio Engine (Web Audio API + Web Speech GPWS)
+// Real 1:1 Aviation Audio Engine (FlightGear A320 CFM56 / Boeing 737 Cockpit Recordings + Synth Fallback)
 
-const AUDIO_PREF_KEY = 'skyline_audio_prefs_v1';
+const AUDIO_PREF_KEY = 'skyline_audio_prefs_v2';
+const AUDIO_BASE = 'assets/audio/';
+
+const SAMPLE_FILES = [
+  'terrain.mp3', 'pull_up.mp3', 'sink_rate.mp3', 'dont_sink.mp3', 'glideslope.mp3',
+  'too_low_gear.mp3', 'too_low_flaps.mp3', 'too_low_terrain.mp3',
+  'stall_voice.mp3', 'stall_cricket.mp3', 'overspeed.mp3', 'ap_disconnect.mp3',
+  'alt_1000.mp3', 'alt_500.mp3', 'alt_400.mp3', 'alt_300.mp3', 'alt_200.mp3',
+  'alt_100.mp3', 'alt_50.mp3', 'alt_40.mp3', 'alt_30.mp3', 'alt_20.mp3', 'alt_10.mp3', 'alt_5.mp3', 'retard.mp3',
+  'engine_startup.mp3', 'engine_idle.mp3', 'engine_spool.mp3', 'engine_buzz.mp3',
+  'gear.mp3', 'flaps.mp3', 'touchdown_thud.mp3', 'tire_screech.mp3', 'ground_roll.mp3',
+  'wind_airflow.mp3', 'rain.mp3', 'thunder.mp3',
+  'cabin_chime.mp3', 'atc_ring.mp3', 'click.mp3'
+];
 
 export class SoundEngine {
   constructor() {
@@ -14,13 +27,15 @@ export class SoundEngine {
     };
     this.loadPrefs();
 
-    // Continuous loop nodes
+    this.buffers = new Map();
+    this.loading = new Map();
+    this.preloaded = false;
+    this.isFileProtocol = typeof location !== 'undefined' && location.protocol === 'file:';
+
+    this.loops = {};
+    this.activeOneShots = new Set();
+    this.lastCalloutAt = 0;
     this.noiseBuffer = null;
-    this.engineNodes = null;
-    this.airflowNodes = null;
-    this.rainNodes = null;
-    this.stickShakerTimer = 0;
-    this.lastSpeechAt = 0;
   }
 
   loadPrefs() {
@@ -50,8 +65,11 @@ export class SoundEngine {
     if (mode === 'muted') {
       this.stopAllLoops();
     } else if (mode === 'arcade') {
-      this.stopAirflow();
-      this.stopRain();
+      this.stopLoop('wind');
+      this.stopLoop('rain');
+      this.stopLoop('roll');
+    } else {
+      this.preloadAll();
     }
   }
 
@@ -59,11 +77,12 @@ export class SoundEngine {
     this.layers[name] = !!val;
     this.savePrefs();
     if (!val && name === 'airflow') {
-      this.stopAirflow();
-      this.stopRain();
+      this.stopLoop('wind');
+      this.stopLoop('rain');
     }
     if (!val && name === 'engine') {
       this.stopEngine();
+      this.stopLoop('roll');
     }
   }
 
@@ -78,565 +97,465 @@ export class SoundEngine {
       this.ctx.resume().catch(() => {});
     }
     if (!this.noiseBuffer && this.ctx) {
-      this.noiseBuffer = this.createPinkNoiseBuffer(this.ctx, 3);
+      this.noiseBuffer = this.createNoiseBuffer(this.ctx, 2);
+    }
+    if (!this.preloaded && this.mode === 'realistic') {
+      this.preloaded = true;
+      this.preloadAll();
     }
     return this.ctx;
   }
 
-  createPinkNoiseBuffer(ctx, seconds = 2) {
+  createNoiseBuffer(ctx, seconds = 2) {
     const length = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-    const output = buffer.getChannelData(0);
-    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    const out = buffer.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0;
     for (let i = 0; i < length; i++) {
-      const white = Math.random() * 2 - 1;
-      b0 = 0.99886 * b0 + white * 0.0555179;
-      b1 = 0.99332 * b1 + white * 0.0750759;
-      b2 = 0.96900 * b2 + white * 0.1538520;
-      b3 = 0.86650 * b3 + white * 0.3104856;
-      b4 = 0.55000 * b4 + white * 0.5329522;
-      b5 = -0.7616 * b5 - white * 0.0168980;
-      output[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.06;
-      b6 = white * 0.115926;
+      const w = Math.random() * 2 - 1;
+      b0 = 0.99765 * b0 + w * 0.099046;
+      b1 = 0.96300 * b1 + w * 0.2965164;
+      b2 = 0.57000 * b2 + w * 1.0526913;
+      out[i] = (b0 + b1 + b2 + w * 0.1848) * 0.08;
     }
     return buffer;
   }
 
-  speakCockpit(text, { rate = 1.08, pitch = 0.9, priority = false } = {}) {
-    if (this.mode !== 'realistic' || !this.layers.gpws) return;
-    const now = performance.now();
-    if (!priority && now - this.lastSpeechAt < 1600) return;
-    this.lastSpeechAt = now;
-    try {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.SpeechSynthesisUtterance) {
-        if (priority) window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = 'en-US';
-        u.rate = rate;
-        u.pitch = pitch;
-        u.volume = 0.92;
-        window.speechSynthesis.speak(u);
+  async loadSample(name) {
+    if (this.isFileProtocol) return null;
+    if (this.buffers.has(name)) return this.buffers.get(name);
+    if (this.loading.has(name)) return this.loading.get(name);
+    const ctx = this.ctx;
+    if (!ctx) return null;
+
+    const p = fetch(AUDIO_BASE + name)
+      .then(r => (r.ok ? r.arrayBuffer() : null))
+      .then(ab => (ab ? ctx.decodeAudioData(ab) : null))
+      .then(buf => {
+        if (buf) this.buffers.set(name, buf);
+        this.loading.delete(name);
+        return buf;
+      })
+      .catch(() => {
+        this.loading.delete(name);
+        return null;
+      });
+    this.loading.set(name, p);
+    return p;
+  }
+
+  preloadAll() {
+    if (this.isFileProtocol || !this.ctx) return;
+    for (const file of SAMPLE_FILES) {
+      this.loadSample(file);
+    }
+  }
+
+  async playSample(name, { volume = 0.85, rate = 1.0, delay = 0 } = {}) {
+    if (this.mode !== 'realistic') return false;
+    const ctx = this.ensureCtx();
+    if (!ctx) return false;
+
+    if (this.isFileProtocol) {
+      try {
+        const a = new Audio(AUDIO_BASE + name);
+        a.volume = Math.min(1, volume);
+        a.playbackRate = rate;
+        if (delay > 0) setTimeout(() => a.play().catch(() => {}), delay * 1000);
+        else a.play().catch(() => {});
+        return true;
+      } catch (_) {
+        return false;
       }
-    } catch (_) {}
+    }
+
+    const buf = await this.loadSample(name);
+    if (!buf || this.mode !== 'realistic') return false;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const gain = ctx.createGain();
+    gain.gain.value = volume;
+    src.connect(gain);
+    gain.connect(ctx.destination);
+    const startAt = ctx.currentTime + delay;
+    src.start(startAt);
+    this.activeOneShots.add(src);
+    src.onended = () => this.activeOneShots.delete(src);
+    return buf.duration;
+  }
+
+  async ensureLoop(key, fileName, initialVol = 0.001) {
+    if (this.mode !== 'realistic' || this.loops[key]) return;
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+
+    if (this.isFileProtocol) {
+      const el = new Audio(AUDIO_BASE + fileName);
+      el.loop = true;
+      el.volume = initialVol;
+      el.play().catch(() => {});
+      this.loops[key] = { isHtml: true, el };
+      return;
+    }
+
+    const buf = await this.loadSample(fileName);
+    if (!buf || this.loops[key] || this.mode !== 'realistic') return;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    if (buf.duration > 0.25) {
+      src.loopStart = 0.05;
+      src.loopEnd = buf.duration - 0.05;
+    }
+    const gain = ctx.createGain();
+    gain.gain.value = initialVol;
+    src.connect(gain);
+    gain.connect(ctx.destination);
+    src.start();
+    this.loops[key] = { src, gain };
+  }
+
+  setLoopParams(key, volume, rate = 1.0) {
+    const lp = this.loops[key];
+    if (!lp) return;
+    if (lp.isHtml) {
+      lp.el.volume = Math.max(0, Math.min(1, volume));
+      lp.el.playbackRate = Math.max(0.5, Math.min(2.0, rate));
+      return;
+    }
+    if (!this.ctx) return;
+    lp.gain.gain.setTargetAtTime(Math.max(0.0001, volume), this.ctx.currentTime, 0.12);
+    lp.src.playbackRate.setTargetAtTime(rate, this.ctx.currentTime, 0.12);
+  }
+
+  stopLoop(key) {
+    const lp = this.loops[key];
+    if (!lp) return;
+    delete this.loops[key];
+    if (lp.isHtml) {
+      try { lp.el.pause(); lp.el.currentTime = 0; } catch (_) {}
+      return;
+    }
+    try { lp.src.stop(); } catch (_) {}
+    try { lp.src.disconnect(); } catch (_) {}
   }
 
   // ========================
-  // UI & CABIN SOUNDS
+  // UI & CABIN & RADIO
   // ========================
   playClick() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = this.mode === 'realistic' ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(this.mode === 'realistic' ? 880 : 620, now);
-    osc.frequency.exponentialRampToValueAtTime(320, now + 0.045);
-    gain.gain.setValueAtTime(0.06, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.055);
+    if (this.mode === 'muted') return;
+    if (this.mode === 'realistic') {
+      this.playSample('click.mp3', { volume: 0.42 });
+      return;
+    }
+    this.synthTone(620, 340, 0.06, 'sine', 0.07);
   }
 
   playChime() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    if (this.mode === 'realistic' && !this.layers.cabin) return;
-    const now = ctx.currentTime;
-    // Authentic Boeing/Airbus cabin "Ding-Dong" (784Hz -> 622Hz or 988Hz)
-    const freqs = this.mode === 'realistic' ? [784, 587.33] : [784, 988];
-    freqs.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.18);
-      gain.gain.setValueAtTime(0.11, now + idx * 0.18);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.18 + 0.55);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.18);
-      osc.stop(now + idx * 0.18 + 0.56);
-    });
+    if (this.mode === 'muted') return;
+    if (this.mode === 'realistic') {
+      if (!this.layers.cabin) return;
+      this.playSample('cabin_chime.mp3', { volume: 0.72 });
+      return;
+    }
+    this.synthChime([784, 988]);
   }
 
   playRadioSquelch() {
-    const ctx = this.ensureCtx();
-    if (!ctx || this.mode !== 'realistic' || !this.layers.cabin) return;
-    const now = ctx.currentTime;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.value = 1850;
-    bp.Q.value = 1.8;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-    src.connect(bp);
-    bp.connect(gain);
-    gain.connect(ctx.destination);
-    src.start(now);
-    src.stop(now + 0.12);
+    if (this.mode !== 'realistic' || !this.layers.cabin) return;
+    this.playSample('atc_ring.mp3', { volume: 0.35 });
   }
 
   // ========================
-  // GPWS & COCKPIT WARNINGS
+  // REAL 1:1 GPWS & WARNINGS
   // ========================
   playWarning() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(520, now);
-    osc.frequency.setValueAtTime(420, now + 0.09);
-    gain.gain.setValueAtTime(0.05, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.21);
-  }
-
-  playTerrainPullUp() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    if (this.mode !== 'realistic') {
-      this.playWarning();
+    if (this.mode === 'muted') return;
+    if (this.mode === 'realistic') {
+      if (!this.layers.gpws) return;
+      this.playSample('ap_disconnect.mp3', { volume: 0.55 });
       return;
     }
-    if (!this.layers.gpws) return;
-    const now = ctx.currentTime;
-    // Classic GPWS "WHOOP WHOOP" rising siren x2
-    for (let i = 0; i < 2; i++) {
-      const t0 = now + i * 0.34;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(420, t0);
-      osc.frequency.exponentialRampToValueAtTime(1120, t0 + 0.24);
-      gain.gain.setValueAtTime(0.11, t0);
-      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.28);
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.value = 2200;
-      osc.connect(lp);
-      lp.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + 0.29);
-    }
-    this.speakCockpit('Terrain! Terrain! Pull up!', { rate: 1.12, pitch: 0.85, priority: true });
+    this.synthTone(520, 420, 0.18, 'square', 0.05);
   }
 
-  playSinkRate() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    if (this.mode !== 'realistic') {
-      this.playWarning();
+  async playTerrainPullUp() {
+    if (this.mode === 'muted') return;
+    if (this.mode === 'realistic') {
+      if (!this.layers.gpws) return;
+      const d = await this.playSample('terrain.mp3', { volume: 0.92 });
+      const gap = typeof d === 'number' && d > 0 ? Math.min(1.1, d * 0.92) : 0.85;
+      this.playSample('pull_up.mp3', { volume: 0.95, delay: gap });
       return;
     }
-    if (!this.layers.gpws) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(480, now);
-    osc.frequency.exponentialRampToValueAtTime(920, now + 0.2);
-    gain.gain.setValueAtTime(0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.26);
-    this.speakCockpit('Sink rate! Pull up!', { rate: 1.1, pitch: 0.88, priority: true });
+    this.synthTone(480, 960, 0.25, 'sawtooth', 0.08);
+  }
+
+  async playSinkRate() {
+    if (this.mode === 'muted') return;
+    if (this.mode === 'realistic') {
+      if (!this.layers.gpws) return;
+      const d = await this.playSample('sink_rate.mp3', { volume: 0.9 });
+      const gap = typeof d === 'number' && d > 0 ? Math.min(1.1, d * 0.9) : 0.85;
+      this.playSample('pull_up.mp3', { volume: 0.9, delay: gap });
+      return;
+    }
+    this.synthTone(480, 920, 0.22, 'sawtooth', 0.07);
+  }
+
+  playGlideslope() {
+    if (this.mode !== 'realistic' || !this.layers.gpws) return;
+    this.playSample('glideslope.mp3', { volume: 0.85 });
+  }
+
+  playTooLowGear() {
+    if (this.mode !== 'realistic' || !this.layers.gpws) return;
+    this.playSample('too_low_gear.mp3', { volume: 0.92 });
+  }
+
+  playTooLowFlaps() {
+    if (this.mode !== 'realistic' || !this.layers.gpws) return;
+    this.playSample('too_low_flaps.mp3', { volume: 0.85 });
   }
 
   playStallAlert() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    if (this.mode !== 'realistic') {
-      this.playWarning();
+    if (this.mode === 'muted') return;
+    if (this.mode === 'realistic') {
+      if (!this.layers.gpws) return;
+      this.playSample('stall_cricket.mp3', { volume: 0.72 });
+      this.playSample('stall_voice.mp3', { volume: 0.92, delay: 0.18 });
       return;
     }
-    if (!this.layers.gpws) return;
-    const now = ctx.currentTime;
-    // Stick shaker mechanical rattle + cricket
-    for (let i = 0; i < 8; i++) {
-      const t0 = now + i * 0.045;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(110 + (i % 2) * 35, t0);
-      gain.gain.setValueAtTime(0.08, t0);
-      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.038);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + 0.04);
-    }
-    this.speakCockpit('Stall! Stall!', { rate: 1.15, pitch: 0.9, priority: true });
+    this.synthTone(140, 110, 0.22, 'square', 0.07);
   }
 
   playOverspeedClacker() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    if (this.mode !== 'realistic') {
-      this.playWarning();
+    if (this.mode === 'muted') return;
+    if (this.mode === 'realistic') {
+      if (!this.layers.gpws) return;
+      this.playSample('overspeed.mp3', { volume: 0.78 });
       return;
     }
-    if (!this.layers.gpws) return;
-    const now = ctx.currentTime;
-    for (let i = 0; i < 4; i++) {
-      const t0 = now + i * 0.08;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(1350, t0);
-      gain.gain.setValueAtTime(0.06, t0);
-      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.03);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + 0.035);
-    }
+    this.synthTone(1350, 1350, 0.12, 'square', 0.06);
   }
 
-  playAltitudeCallout(label) {
+  playAutopilotDisconnect() {
     if (this.mode !== 'realistic' || !this.layers.gpws) return;
-    this.speakCockpit(label, { rate: 1.05, pitch: 0.92, priority: false });
+    this.playSample('ap_disconnect.mp3', { volume: 0.72 });
+  }
+
+  playAltitudeCallout(key) {
+    if (this.mode !== 'realistic' || !this.layers.gpws) return;
+    const now = performance.now();
+    if (now - this.lastCalloutAt < 450 && key !== 'retard') return;
+    this.lastCalloutAt = now;
+    const file = key === 'retard' ? 'retard.mp3' : `alt_${key}.mp3`;
+    this.playSample(file, { volume: 0.9 });
   }
 
   // ========================
-  // AIRCRAFT MECHANICAL SFX
+  // ENGINE, GEAR, FLAPS, LANDING, WEATHER
   // ========================
   playEngineSpoolUp() {
-    const ctx = this.ensureCtx();
-    if (!ctx || this.mode !== 'realistic' || !this.layers.engine) return;
-    const now = ctx.currentTime;
-    // Turbine starter whine ramping up
-    const whine = ctx.createOscillator();
-    const wGain = ctx.createGain();
-    whine.type = 'sine';
-    whine.frequency.setValueAtTime(180, now);
-    whine.frequency.exponentialRampToValueAtTime(1350, now + 1.6);
-    wGain.gain.setValueAtTime(0.005, now);
-    wGain.gain.linearRampToValueAtTime(0.055, now + 0.8);
-    wGain.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
-    whine.connect(wGain);
-    wGain.connect(ctx.destination);
-    whine.start(now);
-    whine.stop(now + 1.85);
+    if (this.mode !== 'realistic' || !this.layers.engine) return;
+    this.playSample('engine_startup.mp3', { volume: 0.65 });
   }
 
   playGearHydraulic() {
-    const ctx = this.ensureCtx();
-    if (!ctx || this.mode !== 'realistic' || !this.layers.engine) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.linearRampToValueAtTime(240, now + 0.4);
-    osc.frequency.linearRampToValueAtTime(110, now + 0.9);
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.value = 520;
-    gain.gain.setValueAtTime(0.06, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
-    osc.connect(lp);
-    lp.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 1.0);
+    if (this.mode === 'muted') return;
+    if (this.mode === 'realistic') {
+      if (!this.layers.engine) return;
+      this.playSample('gear.mp3', { volume: 0.68 });
+      return;
+    }
+    this.playClick();
   }
 
   playFlapsMotor() {
-    const ctx = this.ensureCtx();
-    if (!ctx || this.mode !== 'realistic' || !this.layers.engine) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(320, now);
-    osc.frequency.linearRampToValueAtTime(410, now + 0.45);
-    gain.gain.setValueAtTime(0.05, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.52);
+    if (this.mode === 'muted') return;
+    if (this.mode === 'realistic') {
+      if (!this.layers.engine) return;
+      this.playSample('flaps.mp3', { volume: 0.65 });
+      return;
+    }
+    this.playClick();
   }
 
   playTouchdownChirp() {
-    const ctx = this.ensureCtx();
-    if (!ctx || !this.layers.engine) return;
-    const now = ctx.currentTime;
-    // Rubber tire squeak + gear thump
-    const chirp = ctx.createOscillator();
-    const cGain = ctx.createGain();
-    chirp.type = 'sine';
-    chirp.frequency.setValueAtTime(1750, now);
-    chirp.frequency.exponentialRampToValueAtTime(920, now + 0.14);
-    cGain.gain.setValueAtTime(0.09, now);
-    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-    chirp.connect(cGain);
-    cGain.connect(ctx.destination);
-    chirp.start(now);
-    chirp.stop(now + 0.16);
-
-    const thump = ctx.createOscillator();
-    const tGain = ctx.createGain();
-    thump.type = 'sine';
-    thump.frequency.setValueAtTime(95, now);
-    thump.frequency.exponentialRampToValueAtTime(34, now + 0.18);
-    tGain.gain.setValueAtTime(0.22, now);
-    tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-    thump.connect(tGain);
-    tGain.connect(ctx.destination);
-    thump.start(now);
-    thump.stop(now + 0.21);
+    if (this.mode === 'muted') return;
+    if (this.mode === 'realistic') {
+      if (!this.layers.engine) return;
+      this.playSample('touchdown_thud.mp3', { volume: 0.88 });
+      this.playSample('tire_screech.mp3', { volume: 0.62, delay: 0.04 });
+      return;
+    }
+    this.synthTone(150, 45, 0.18, 'sine', 0.16);
   }
 
   playThunder() {
-    const ctx = this.ensureCtx();
-    if (!ctx || this.mode !== 'realistic' || !this.layers.airflow) return;
-    const now = ctx.currentTime;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(220, now);
-    lp.frequency.exponentialRampToValueAtTime(65, now + 1.4);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.32, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
-    src.connect(lp);
-    lp.connect(gain);
-    gain.connect(ctx.destination);
-    src.start(now);
-    src.stop(now + 1.55);
+    if (this.mode !== 'realistic' || !this.layers.airflow) return;
+    this.playSample('thunder.mp3', { volume: 0.85 });
   }
 
   playSuccess() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(f, now + i * 0.08);
-      gain.gain.setValueAtTime(0.09, now + i * 0.08);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.08 + 0.32);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + i * 0.08);
-      osc.stop(now + i * 0.08 + 0.33);
-    });
+    if (this.mode === 'muted') return;
+    this.synthChime([523.25, 659.25, 783.99, 1046.5]);
   }
 
   playCrash() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
-    const bufferSize = ctx.sampleRate * 0.9;
-    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.3));
-    }
-    const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 340;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.35, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.9);
-    noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-    noise.start();
-    if (this.mode === 'realistic' && this.layers.gpws) {
-      this.speakCockpit('Caution! Impact!', { rate: 1.0, pitch: 0.85, priority: true });
-    }
-  }
-
-  // ========================
-  // CONTINUOUS FLIGHT LOOPS
-  // ========================
-  startEngine() {
-    const ctx = this.ensureCtx();
-    if (!ctx || this.engineNodes || !this.layers.engine) return;
-
-    this.playEngineSpoolUp();
-
-    // Layer 1: Deep jet core rumble (sawtooth -> lowpass)
-    const coreOsc = ctx.createOscillator();
-    coreOsc.type = 'sawtooth';
-    coreOsc.frequency.value = 54;
-    const coreLp = ctx.createBiquadFilter();
-    coreLp.type = 'lowpass';
-    coreLp.frequency.value = 160;
-    const coreGain = ctx.createGain();
-    coreGain.gain.value = 0.02;
-    coreOsc.connect(coreLp);
-    coreLp.connect(coreGain);
-    coreGain.connect(ctx.destination);
-    coreOsc.start();
-
-    // Layer 2: N1 fan turbine whine (sine)
-    const fanOsc = ctx.createOscillator();
-    fanOsc.type = 'sine';
-    fanOsc.frequency.value = 260;
-    const fanGain = ctx.createGain();
-    fanGain.gain.value = 0.008;
-    fanOsc.connect(fanGain);
-    fanGain.connect(ctx.destination);
-    fanOsc.start();
-
-    // Layer 3: Jet exhaust roar (filtered noise)
-    const exhaustSrc = ctx.createBufferSource();
-    exhaustSrc.buffer = this.noiseBuffer;
-    exhaustSrc.loop = true;
-    const exhaustLp = ctx.createBiquadFilter();
-    exhaustLp.type = 'lowpass';
-    exhaustLp.frequency.value = 280;
-    const exhaustGain = ctx.createGain();
-    exhaustGain.gain.value = 0.02;
-    exhaustSrc.connect(exhaustLp);
-    exhaustLp.connect(exhaustGain);
-    exhaustGain.connect(ctx.destination);
-    exhaustSrc.start();
-
-    this.engineNodes = { coreOsc, coreLp, coreGain, fanOsc, fanGain, exhaustSrc, exhaustLp, exhaustGain };
-  }
-
-  ensureAirflow() {
-    const ctx = this.ensureCtx();
-    if (!ctx || this.mode !== 'realistic' || !this.layers.airflow || this.airflowNodes) return;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    src.loop = true;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.value = 520;
-    bp.Q.value = 0.65;
-    const gain = ctx.createGain();
-    gain.gain.value = 0.001;
-    src.connect(bp);
-    bp.connect(gain);
-    gain.connect(ctx.destination);
-    src.start();
-    this.airflowNodes = { src, bp, gain };
-  }
-
-  ensureRain() {
-    const ctx = this.ensureCtx();
-    if (!ctx || this.mode !== 'realistic' || !this.layers.airflow || this.rainNodes) return;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    src.loop = true;
-    const hp = ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.value = 2400;
-    const gain = ctx.createGain();
-    gain.gain.value = 0.001;
-    src.connect(hp);
-    hp.connect(gain);
-    gain.connect(ctx.destination);
-    src.start();
-    this.rainNodes = { src, hp, gain };
-  }
-
-  updateFlightAmbience({ thrustPct, airspeedKt, spoilersPct, inTurbulence, inStorm, raining }) {
     if (this.mode === 'muted') return;
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    if (this.mode === 'realistic') {
+      this.playSample('touchdown_thud.mp3', { volume: 1.0, rate: 0.65 });
+      this.playSample('thunder.mp3', { volume: 0.9, rate: 1.25 });
+      return;
+    }
+    this.synthTone(120, 35, 0.55, 'sawtooth', 0.2);
+  }
 
-    // Engine update
-    if (this.layers.engine) {
-      if (!this.engineNodes && thrustPct > 0) this.startEngine();
-      if (this.engineNodes) {
+  startEngine() {
+    if (this.mode === 'muted' || !this.layers.engine) return;
+    this.ensureCtx();
+    if (this.mode === 'realistic') {
+      this.playEngineSpoolUp();
+      this.ensureLoop('eng_idle', 'engine_idle.mp3', 0.12);
+      this.ensureLoop('eng_spool', 'engine_spool.mp3', 0.01);
+      this.ensureLoop('eng_buzz', 'engine_buzz.mp3', 0.01);
+    } else {
+      this.startSynthEngine();
+    }
+  }
+
+  updateFlightAmbience({ thrustPct, airspeedKt, spoilersPct, inTurbulence, inStorm, raining, onGround }) {
+    if (this.mode === 'muted') return;
+    this.ensureCtx();
+
+    if (this.mode === 'arcade') {
+      if (this.layers.engine && this.loops.synth) {
         const t = thrustPct / 100;
-        const n = this.engineNodes;
-        const speedBonus = Math.min(35, airspeedKt * 0.07);
-        n.coreOsc.frequency.setTargetAtTime(46 + t * 52 + speedBonus, ctx.currentTime, 0.1);
-        n.coreLp.frequency.setTargetAtTime(140 + t * 260, ctx.currentTime, 0.1);
-        n.coreGain.gain.setTargetAtTime(0.012 + t * 0.038, ctx.currentTime, 0.1);
+        this.loops.synth.osc.frequency.setTargetAtTime(48 + t * 56, this.ctx.currentTime, 0.1);
+        this.loops.synth.gain.gain.setTargetAtTime(0.01 + t * 0.035, this.ctx.currentTime, 0.1);
+      }
+      return;
+    }
 
-        if (this.mode === 'realistic') {
-          n.fanOsc.frequency.setTargetAtTime(240 + t * 680 + speedBonus * 4, ctx.currentTime, 0.12);
-          n.fanGain.gain.setTargetAtTime(0.003 + t * 0.014, ctx.currentTime, 0.12);
-          n.exhaustLp.frequency.setTargetAtTime(220 + t * 620, ctx.currentTime, 0.1);
-          n.exhaustGain.gain.setTargetAtTime(0.01 + t * 0.085, ctx.currentTime, 0.1);
-        } else {
-          n.fanGain.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
-          n.exhaustGain.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
-        }
+    // Real CFM56 multi-layer crossfade
+    if (this.layers.engine) {
+      if (!this.loops.eng_idle && thrustPct > 0) {
+        this.ensureLoop('eng_idle', 'engine_idle.mp3', 0.1);
+        this.ensureLoop('eng_spool', 'engine_spool.mp3', 0.01);
+        this.ensureLoop('eng_buzz', 'engine_buzz.mp3', 0.01);
+      }
+      const t = thrustPct / 100;
+      const idleVol = Math.max(0.03, 0.24 * (1 - t * 0.75));
+      const spoolVol = Math.max(0.01, t < 0.7 ? t * 0.35 : (1 - (t - 0.7) * 1.4) * 0.25);
+      const buzzVol = t > 0.55 ? (t - 0.55) * 0.55 : 0.005;
+      const pitch = 0.9 + t * 0.22;
+
+      this.setLoopParams('eng_idle', idleVol, 0.95 + t * 0.12);
+      this.setLoopParams('eng_spool', Math.max(0.01, spoolVol), pitch);
+      this.setLoopParams('eng_buzz', Math.max(0.005, buzzVol), 0.94 + t * 0.16);
+
+      // Runway ground roll rumble
+      if (onGround && airspeedKt > 12) {
+        if (!this.loops.roll) this.ensureLoop('roll', 'ground_roll.mp3', 0.02);
+        const rollVol = Math.min(0.42, (airspeedKt / 150) * 0.38);
+        this.setLoopParams('roll', rollVol, 0.8 + (airspeedKt / 180) * 0.45);
+      } else if (this.loops.roll) {
+        this.setLoopParams('roll', 0.0001, 1.0);
       }
     }
 
-    // Airflow & Turbulence & Spoiler wind buffet
-    if (this.mode === 'realistic' && this.layers.airflow) {
-      this.ensureAirflow();
-      if (this.airflowNodes) {
-        const airFactor = Math.min(1, airspeedKt / 400);
-        const spoilerBoost = (spoilersPct / 100) * 0.09;
-        const turbBoost = inStorm ? 0.14 : inTurbulence ? 0.07 : 0;
-        const freq = 380 + airFactor * 720 + (spoilersPct / 100) * 350 - (inTurbulence ? 180 : 0);
-        const vol = 0.004 + airFactor * 0.075 + spoilerBoost + turbBoost;
-        this.airflowNodes.bp.frequency.setTargetAtTime(Math.max(180, freq), ctx.currentTime, 0.12);
-        this.airflowNodes.gain.gain.setTargetAtTime(vol, ctx.currentTime, 0.12);
+    // Real cockpit airflow, spoilers & weather
+    if (this.layers.airflow) {
+      if (!this.loops.wind && airspeedKt > 35) {
+        this.ensureLoop('wind', 'wind_airflow.mp3', 0.01);
+      }
+      if (this.loops.wind) {
+        const airNorm = Math.min(1, airspeedKt / 400);
+        const spoilerWind = (spoilersPct / 100) * 0.24;
+        const turbWind = inStorm ? 0.28 : inTurbulence ? 0.14 : 0;
+        const windVol = airspeedKt < 30 ? 0.001 : Math.min(0.58, 0.03 + airNorm * 0.26 + spoilerWind + turbWind);
+        this.setLoopParams('wind', windVol, 0.85 + airNorm * 0.28);
       }
 
       if (raining || inStorm) {
-        this.ensureRain();
-        if (this.rainNodes) {
-          this.rainNodes.gain.gain.setTargetAtTime(inStorm ? 0.09 : 0.045, ctx.currentTime, 0.2);
-        }
-      } else if (this.rainNodes) {
-        this.rainNodes.gain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.2);
+        if (!this.loops.rain) this.ensureLoop('rain', 'rain.mp3', 0.02);
+        this.setLoopParams('rain', inStorm ? 0.32 : 0.16, 1.0);
+      } else if (this.loops.rain) {
+        this.setLoopParams('rain', 0.0001, 1.0);
       }
     }
   }
 
   stopEngine() {
-    if (!this.engineNodes) return;
-    const n = this.engineNodes;
-    ['coreOsc', 'fanOsc', 'exhaustSrc'].forEach(k => {
-      try { n[k].stop(); } catch (_) {}
-      try { n[k].disconnect(); } catch (_) {}
-    });
-    this.engineNodes = null;
-  }
-
-  stopAirflow() {
-    if (!this.airflowNodes) return;
-    try { this.airflowNodes.src.stop(); } catch (_) {}
-    try { this.airflowNodes.src.disconnect(); } catch (_) {}
-    this.airflowNodes = null;
-  }
-
-  stopRain() {
-    if (!this.rainNodes) return;
-    try { this.rainNodes.src.stop(); } catch (_) {}
-    try { this.rainNodes.src.disconnect(); } catch (_) {}
-    this.rainNodes = null;
+    this.stopLoop('eng_idle');
+    this.stopLoop('eng_spool');
+    this.stopLoop('eng_buzz');
+    this.stopLoop('synth');
   }
 
   stopAllLoops() {
-    this.stopEngine();
-    this.stopAirflow();
-    this.stopRain();
-    try {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    } catch (_) {}
+    Object.keys(this.loops).forEach(k => this.stopLoop(k));
+    for (const s of this.activeOneShots) {
+      try { s.stop(); } catch (_) {}
+    }
+    this.activeOneShots.clear();
+  }
+
+  // Synth helpers for arcade mode
+  startSynthEngine() {
+    const ctx = this.ensureCtx();
+    if (!ctx || this.loops.synth) return;
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.value = 54;
+    lp.type = 'lowpass';
+    lp.frequency.value = 180;
+    gain.gain.value = 0.015;
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    this.loops.synth = { src: osc, osc, gain };
+  }
+
+  synthTone(f0, f1, dur, type, vol) {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f0, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), now + dur);
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
+  synthChime(freqs) {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + idx * 0.1);
+      gain.gain.setValueAtTime(0.09, now + idx * 0.1);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.1 + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.1);
+      osc.stop(now + idx * 0.1 + 0.36);
+    });
   }
 }
 

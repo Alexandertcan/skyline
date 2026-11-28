@@ -691,7 +691,7 @@ export function openSoundModal(sound, onChanged, onClose) {
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
         <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;">
-          ${modeCard('realistic', '✈', '真实驾驶舱音效', '含 GPWS 语音 (Terrain Pull Up / 报高)、气流湍流、喷气双涵道引擎、起落架液压、接地胎鸣与无线电静噪')}
+          ${modeCard('realistic', '✈', '真实 1:1 航空原声', '采用现实空客 A320 / 波音 737 驾驶舱真实录音（GPWS 原声警报、CFM56 涡扇引擎、气流风噪、液压与胎鸣）')}
           ${modeCard('arcade', '🎵', '经典合成音效', '轻量电子提示音与基础引擎声，适合安静环境')}
           ${modeCard('muted', '🔇', '静音模式', '关闭所有游戏语音与环境音效')}
         </div>
@@ -702,10 +702,10 @@ export function openSoundModal(sound, onChanged, onClose) {
           <div>
             <div style="font-size:13px;font-weight:900;color:#1e3a5f;margin-bottom:8px;">独立音轨开关</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-              ${layerRow('gpws', 'GPWS 语音与近地警报', 'Terrain Pull Up、Sink Rate、Stall 振杆、五百至十英尺报高')}
-              ${layerRow('airflow', '气流风噪与气象环境', '高空风啸、湍流颠簸轰鸣、雷暴雷声、挡风玻璃雨声')}
-              ${layerRow('engine', '涡扇引擎与机械作动', '点火盘车啸叫、喷气轰鸣、起落架液压、襟翼与接地轮胎声')}
-              ${layerRow('cabin', '客舱提示与无线电', '安全带/供餐客舱叮咚、塔台/副驾驶 VHF 无线电静噪')}
+              ${layerRow('gpws', 'GPWS 原声警报与报高', '真实 Terrain Pull Up、Sink Rate、Stall、Overspeed 与 1000-5ft 报高')}
+              ${layerRow('airflow', '真实气流风噪与气象环境', '驾驶舱高速气流、闪电雷鸣与挡风玻璃雨声')}
+              ${layerRow('engine', 'CFM56 引擎与起落架/胎鸣', '真实启动盘车、怠速/爬升/锯齿嗡鸣、液压收放、接地胎鸣')}
+              ${layerRow('cabin', '客舱提示与无线电', '真实客舱安全带叮咚与 ATC 无线电来信提示音')}
             </div>
           </div>
         `
@@ -713,14 +713,15 @@ export function openSoundModal(sound, onChanged, onClose) {
         }
 
         <div style="background:#f1f5f9;padding:12px;border-radius:12px;">
-          <div style="font-size:13px;font-weight:900;color:#1e3a5f;margin-bottom:8px;">🔊 音效试听</div>
+          <div style="font-size:13px;font-weight:900;color:#1e3a5f;margin-bottom:8px;">🔊 现实 1:1 原声试听（空客 / 波音真机录音）</div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;">
             <button class="btn-pill btn-blue-pill" id="btn-test-gpws" type="button">⚠ Terrain! Pull Up!</button>
-            <button class="btn-pill btn-blue-pill" id="btn-test-stall" type="button">🚨 失速振杆 Stall</button>
-            <button class="btn-pill btn-blue-pill" id="btn-test-engine" type="button">🔥 引擎启动啸叫</button>
+            <button class="btn-pill btn-blue-pill" id="btn-test-stall" type="button">🚨 失速 Stall</button>
+            <button class="btn-pill btn-blue-pill" id="btn-test-alt" type="button">📏 500ft / Retard 报高</button>
+            <button class="btn-pill btn-blue-pill" id="btn-test-engine" type="button">🔥 CFM56 引擎启动</button>
             <button class="btn-pill btn-blue-pill" id="btn-test-thunder" type="button">⛈ 雷暴与气流</button>
-            <button class="btn-pill btn-blue-pill" id="btn-test-gear" type="button">🛞 起落架/接地摩擦</button>
-            <button class="btn-pill btn-blue-pill" id="btn-test-cabin" type="button">🔔 客舱叮咚 & 无线电</button>
+            <button class="btn-pill btn-blue-pill" id="btn-test-gear" type="button">🛞 起落架/接地胎鸣</button>
+            <button class="btn-pill btn-blue-pill" id="btn-test-cabin" type="button">🔔 客舱叮咚 & ATC</button>
           </div>
         </div>
       </div>
@@ -750,6 +751,10 @@ export function openSoundModal(sound, onChanged, onClose) {
 
     c.querySelector('#btn-test-gpws').onclick = () => sound.playTerrainPullUp();
     c.querySelector('#btn-test-stall').onclick = () => sound.playStallAlert();
+    c.querySelector('#btn-test-alt').onclick = () => {
+      sound.playAltitudeCallout(500);
+      setTimeout(() => sound.playAltitudeCallout('retard'), 800);
+    };
     c.querySelector('#btn-test-engine').onclick = () => sound.playEngineSpoolUp();
     c.querySelector('#btn-test-thunder').onclick = () => sound.playThunder();
     c.querySelector('#btn-test-gear').onclick = () => {
