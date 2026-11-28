@@ -30,6 +30,7 @@ import {
   openDestinationMapModal,
   openGameMenuModal,
   openHubsModal,
+  openSettingsModal,
   openSettlementModal,
   openSoundModal,
   openWelfareModal,
@@ -299,10 +300,27 @@ function openFlightPrep(plane, destCity) {
   const existingFuel = Math.min(100, Math.round(plane.fuel));
   const initialTargetFuel = Math.max(existingFuel, Math.min(100, reqFuel + 25));
   const basePrice = Math.round(model.baseTicketPrice * (0.72 + distKm / 900) * destCity.demand);
-  const windKt = Math.round((Math.random() - 0.35) * 26); // + tailwind, - headwind
-  const wetRunway = destCity.biome === '雪山' || destCity.name === '风城' ? Math.random() < 0.78 : Math.random() < 0.3;
-  const times = ['day', 'day', 'dusk', 'night'];
-  const timeOfDay = times[Math.floor(Math.random() * times.length)];
+  const rw = state.settings?.randomWeather !== false;
+  let windKt = 4;
+  let wetRunway = false;
+  let timeOfDay = 'day';
+  let weatherType = 'clear';
+
+  if (rw) {
+    windKt = Math.round((Math.random() - 0.35) * 28);
+    const times = ['day', 'day', 'dusk', 'night'];
+    timeOfDay = times[Math.floor(Math.random() * times.length)];
+    const wRoll = Math.random();
+    if (destCity.biome === '雪山' && wRoll < 0.72) {
+      weatherType = 'snow';
+      wetRunway = true;
+    } else if ((destCity.name === '风城' || destCity.biome === '海岸') && wRoll < 0.52) {
+      weatherType = Math.random() < 0.5 ? 'rain' : 'storm';
+      wetRunway = true;
+    } else if (wRoll < 0.25) {
+      weatherType = 'windy';
+    }
+  }
 
   activePrep = {
     plane,
@@ -319,6 +337,7 @@ function openFlightPrep(plane, destCity) {
     timeOfDay,
     windKt,
     wetRunway,
+    weatherType,
     mission: state.missions.find(m => m.cityId === destCity.id) || null
   };
 
@@ -378,7 +397,16 @@ function renderPrepUI() {
   // Weather & fees
   const todLabel = p.timeOfDay === 'day' ? '☀ 白天' : p.timeOfDay === 'dusk' ? '🌇 黄昏' : '🌙 夜晚';
   const windLabel = p.windKt >= 0 ? `🌬 顺风 ${p.windKt} 节` : `🌬 逆风 ${Math.abs(p.windKt)} 节`;
-  const arriveLabel = p.wetRunway ? '🌧 抵达时有雨，跑道湿滑' : '⛅ 抵达时天气晴朗';
+  const arriveLabel =
+    p.weatherType === 'snow'
+      ? '❄ 抵达时降雪，跑道积雪湿滑'
+      : p.weatherType === 'storm'
+      ? '⛈ 航路伴随雷暴，抵达有雨'
+      : p.wetRunway
+      ? '🌧 抵达时有雨，跑道湿滑'
+      : p.weatherType === 'windy'
+      ? '💨 强风切变预警'
+      : '⛅ 抵达时天气晴朗';
   document.getElementById('prep-weather-list').innerHTML = `
     <li>${todLabel}</li>
     <li>${windLabel}</li>
@@ -428,7 +456,8 @@ function launchFlight() {
     dest: p.dest,
     flightConfig: p,
     hiredCrew: state.hiredCrew,
-    mission: p.mission
+    mission: p.mission,
+    settings: state.settings
   });
 
   switchScreen('flight');
@@ -503,6 +532,27 @@ function syncFlightControlsUI() {
     document.getElementById('emergency-sec').textContent = Math.ceil(sim.emergencyTimer);
   } else {
     emEl.classList.add('hidden');
+  }
+
+  // Random challenge pill
+  const chEl = document.getElementById('hud-challenge-pill');
+  if (chEl) {
+    if (sim.activeChallenge) {
+      chEl.classList.remove('hidden');
+      const ch = sim.activeChallenge;
+      let statusTxt = '';
+      if (ch.completed) {
+        statusTxt = `✓ +$${ch.reward.toLocaleString()}`;
+      } else if (ch.id === 'atc_corridor') {
+        statusTxt = `${Math.floor(ch.progress)}/${ch.targetSec}s`;
+      } else {
+        statusTxt = `奖励 +$${ch.reward.toLocaleString()}`;
+      }
+      chEl.textContent = `🎯 ${ch.title} · ${statusTxt}`;
+      chEl.classList.toggle('done', Boolean(ch.completed));
+    } else {
+      chEl.classList.add('hidden');
+    }
   }
 
   // Radio & Warning banners
@@ -593,7 +643,8 @@ function handleFlightEnd(sim) {
   } else {
     const postCashGain =
       settlement.ticketRevenue +
-      settlement.missionBonus -
+      settlement.missionBonus +
+      (settlement.challengeBonus || 0) -
       settlement.crewCost -
       settlement.mealExpense -
       settlement.injuryCost -
@@ -673,6 +724,35 @@ function updateSoundButtonLabel() {
 function initEventHandlers() {
   updateSoundButtonLabel();
 
+  const openAppSettings = (onClose) => {
+    openSettingsModal(
+      state.settings,
+      () => {
+        saveState(state);
+        if (activeFlight) {
+          activeFlight.themeSetting = state.settings.theme;
+          activeFlight.randomWeather = state.settings.randomWeather;
+          activeFlight.randomChallenges = state.settings.randomChallenges;
+        }
+      },
+      onClose
+    );
+  };
+
+  // Theme & Random Weather/Challenges Settings (Operations Center & In-Flight)
+  document.getElementById('btn-ops-settings').onclick = () => {
+    sound.playClick();
+    openAppSettings();
+  };
+  document.getElementById('btn-flight-settings').onclick = () => {
+    if (!activeFlight) return;
+    activeFlight.paused = true;
+    sound.playClick();
+    openAppSettings(() => {
+      if (activeFlight) activeFlight.paused = false;
+    });
+  };
+
   // Sound selector modal (Operations Center & In-Flight)
   document.getElementById('btn-sound-toggle').onclick = () => {
     sound.playClick();
@@ -709,6 +789,7 @@ function initEventHandlers() {
     sound.playClick();
     openGameMenuModal({
       inFlight: false,
+      onOpenSettings: () => openAppSettings(),
       onResetSave: () => {
         state = resetState();
         refreshOps();
@@ -940,6 +1021,9 @@ function initEventHandlers() {
     sound.playClick();
     openGameMenuModal({
       inFlight: true,
+      onOpenSettings: () => openAppSettings(() => {
+        if (activeFlight) activeFlight.paused = false;
+      }),
       onResume: () => {
         if (activeFlight) activeFlight.paused = false;
       },

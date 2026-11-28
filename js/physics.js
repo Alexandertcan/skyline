@@ -2,7 +2,7 @@
 
 import { sound } from './audio.js';
 
-export function createFlightSession({ plane, model, origin, dest, flightConfig, hiredCrew, mission }) {
+export function createFlightSession({ plane, model, origin, dest, flightConfig, hiredCrew, mission, settings }) {
   const distKm = flightConfig.distanceKm;
   const hasCaptain = hiredCrew.includes('captain_lin');
   const hasCopilot = hiredCrew.includes('copilot_su');
@@ -10,23 +10,25 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
   const hasRadarPro = plane.upgrades.includes('radar_pro');
   const hasEcoEngine = plane.upgrades.includes('eco_engine');
   const hasAutopilot = plane.upgrades.includes('autopilot');
+  const randomWeather = settings ? settings.randomWeather !== false : true;
+  const randomChallenges = settings ? settings.randomChallenges !== false : true;
 
-  // Generate 1-2 weather cells along the route
+  // Generate weather cells along the route only if randomWeather is enabled
   const storms = [];
-  if (distKm > 180) {
-    const stormPos = Math.round(distKm * (0.35 + Math.random() * 0.25));
+  if (randomWeather && distKm > 160) {
+    const stormPos = Math.round(distKm * (0.32 + Math.random() * 0.28));
     storms.push({
       atDistFromOrigin: stormPos,
       widthKm: 28 + Math.random() * 18,
-      severity: Math.random() < 0.55 ? 'thunderstorm' : 'turbulence',
+      severity: Math.random() < 0.58 ? 'thunderstorm' : 'turbulence',
       warned: false
     });
   }
-  if (distKm > 420 && Math.random() < 0.65) {
+  if (randomWeather && distKm > 380 && Math.random() < 0.7) {
     storms.push({
-      atDistFromOrigin: Math.round(distKm * (0.68 + Math.random() * 0.14)),
-      widthKm: 22 + Math.random() * 14,
-      severity: 'turbulence',
+      atDistFromOrigin: Math.round(distKm * (0.66 + Math.random() * 0.14)),
+      widthKm: 24 + Math.random() * 14,
+      severity: Math.random() < 0.45 ? 'thunderstorm' : 'turbulence',
       warned: false
     });
   }
@@ -87,14 +89,21 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
     mealState: 'idle', // 'idle' | 'serving' | 'done'
     mealTimer: 0,
 
-    // Environment
+    // Environment & Settings
+    themeSetting: (settings && settings.theme) || 'auto',
+    randomWeather,
+    randomChallenges,
+    weatherType: flightConfig.weatherType || 'clear', // 'clear' | 'rain' | 'storm' | 'snow' | 'windy'
     timeOfDay: flightConfig.timeOfDay, // 'day' | 'dusk' | 'night'
     windKt: flightConfig.windKt,       // + tailwind, - headwind
     wetRunway: flightConfig.wetRunway,
+    snowing: flightConfig.weatherType === 'snow',
     storms,
     inTurbulence: false,
     inStorm: false,
     lightningAlpha: 0,
+    windshearActive: false,
+    windshearTimer: 0,
 
     // State flags & callouts
     hasTakenOff: false,
@@ -110,12 +119,17 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
     unbeltInjuryCooldown: 0,
     seatbeltCruisePenaltySec: 0,
 
-    // Emergency
+    // Emergency & Random Challenges
     emergencyActive: false,
     emergencyTriggered: false,
     emergencyTimer: hasPurser ? 190 : 150,
     emergencyTargetSec: hasPurser ? 190 : 150,
-    emergencyThresholdKm: distKm * (0.45 + Math.random() * 0.2),
+    emergencyThresholdKm: distKm * (0.38 + Math.random() * 0.22),
+    activeChallenge: null, // { type, title, bonus, done, failed, timer }
+    challengeTriggered: false,
+    maxThrustLimit: 100,
+    corridorTimer: 0,
+    gearCycledOnce: false,
 
     // Cabin & satisfaction
     satisfaction: 100,
@@ -260,31 +274,80 @@ export function stepFlight(sim, rawDt) {
     sound.playThunder();
   }
 
-  // Emergency event (medical emergency once mid-flight)
+  // Random Challenges & Emergency Events (gated by sim.randomChallenges)
   if (
+    sim.randomChallenges &&
     sim.hasTakenOff &&
-    !sim.emergencyTriggered &&
-    sim.totalDistKm > 250 &&
+    !sim.challengeTriggered &&
+    sim.totalDistKm > 200 &&
     sim.traveledKm >= sim.emergencyThresholdKm &&
-    getRemainingKm(sim) > 130 &&
-    Math.random() < 0.65
+    getRemainingKm(sim) > 120
   ) {
-    sim.emergencyTriggered = true;
-    sim.emergencyActive = true;
-    showRadio(
-      sim,
-      `有乘客身体不适，乘务员正在照料。请在${sim.emergencyTargetSec}秒内着陆（也可返回${sim.origin.name}，无惩罚）`,
-      7.0
-    );
-    sound.playChime();
-  } else if (sim.hasTakenOff && !sim.emergencyTriggered && sim.traveledKm > sim.emergencyThresholdKm + 15) {
-    sim.emergencyTriggered = true; // won't trigger this flight
+    sim.challengeTriggered = true;
+    const roll = Math.random();
+    if (roll < 0.35) {
+      sim.emergencyTriggered = true;
+      sim.emergencyActive = true;
+      sim.activeChallenge = { type: 'medical', title: '客舱医疗急救', bonus: 9000, done: false };
+      showRadio(
+        sim,
+        `有乘客身体不适，乘务员正在照料。请在${sim.emergencyTargetSec}秒内着陆（也可返回${sim.origin.name}，无惩罚）`,
+        7.0
+      );
+      sound.playChime();
+    } else if (roll < 0.65) {
+      sim.maxThrustLimit = 62;
+      sim.thrust = Math.min(sim.thrust, sim.maxThrustLimit);
+      sim.activeChallenge = { type: 'engine_failure', title: '单发失效迫降', bonus: 11000, done: true };
+      showWarning(sim, '挑战触发: 右发失效! 最大可用推力降至 62%', 4.0);
+      showRadio(sim, '机组: 单发失效，注意保持空速安全着陆 (+$11,000 奖金)', 5.5);
+      sound.playWarning();
+    } else if (roll < 0.88) {
+      sim.activeChallenge = { type: 'atc_corridor', title: '空管高度走廊管制 (3500-5000 英尺)', bonus: 6500, done: false, progress: 0 };
+      showRadio(sim, '空中管制: 请保持 3,500 - 5,000 英尺巡航 20 秒 (+$6,500 奖金)', 5.5);
+      sound.playChime();
+    }
+  }
+
+  // Update active challenges
+  if (sim.activeChallenge && sim.activeChallenge.type === 'atc_corridor' && !sim.activeChallenge.done) {
+    if (sim.altitude >= 3500 && sim.altitude <= 5000) {
+      sim.activeChallenge.progress += dt;
+      if (sim.activeChallenge.progress >= 20) {
+        sim.activeChallenge.done = true;
+        showRadio(sim, '空中管制: 高度保持任务完成! 奖励 +$6,500', 4.0);
+        sound.playSuccess();
+      }
+    }
+  }
+
+  // Random approach windshear when randomWeather is ON
+  if (
+    sim.randomWeather &&
+    sim.hasTakenOff &&
+    !sim.windshearActive &&
+    (sim.weatherType === 'windy' || sim.weatherType === 'storm') &&
+    getRemainingKm(sim) < 35 &&
+    getRemainingKm(sim) > 12 &&
+    sim.altitude > 600 &&
+    Math.random() < dt * 0.25
+  ) {
+    sim.windshearActive = true;
+    sim.windshearTimer = 6.5;
+    showWarning(sim, 'WINDSHEAR! 遭遇进近风切变，注意补推力!', 3.0);
+    sound.playSinkRate();
+  }
+  if (sim.windshearTimer > 0) {
+    sim.windshearTimer -= dt;
+    if (sim.windshearTimer <= 0) sim.windshearActive = false;
   }
 
   if (sim.emergencyActive) {
     sim.emergencyTimer = Math.max(0, sim.emergencyTimer - dt);
     if (sim.emergencyTimer <= 0) {
       sim.satisfaction = Math.max(0, sim.satisfaction - dt * 1.5);
+    } else if (sim.activeChallenge && sim.activeChallenge.type === 'medical') {
+      sim.activeChallenge.done = true;
     }
   }
 
@@ -321,6 +384,9 @@ export function stepFlight(sim, rawDt) {
 
     sim.pitch = Math.max(-20, Math.min(22, sim.pitch));
   }
+
+  // Enforce maxThrustLimit (e.g. engine failure challenge)
+  sim.thrust = Math.min(sim.thrust, sim.maxThrustLimit);
 
   // Airspeed physics
   const thrustAccel = (sim.thrust / 100) * 34; // max ~34 kt/s thrust force
@@ -747,10 +813,16 @@ export function computeFlightSettlement(sim) {
     !isDivert && sim.mission && sim.mission.cityId === landedCity.id
       ? sim.mission.bonus
       : 0;
+  const challengeBonus =
+    sim.activeChallenge && sim.activeChallenge.done
+      ? sim.activeChallenge.bonus
+      : 0;
+  const challengeTitle = sim.activeChallenge && sim.activeChallenge.done ? sim.activeChallenge.title : '';
 
   const netProfit =
     ticketRevenue +
-    missionBonus -
+    missionBonus +
+    challengeBonus -
     sim.fuelLoadedCost -
     sim.crewCost -
     mealExpense -
@@ -785,6 +857,8 @@ export function computeFlightSettlement(sim) {
     injuryCost,
     landingFee: sim.landingFee,
     missionBonus,
+    challengeBonus,
+    challengeTitle,
     netProfit,
     repChange: repGain,
     wear

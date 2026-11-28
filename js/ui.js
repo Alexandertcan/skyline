@@ -416,6 +416,7 @@ export function openSettlementModal(settlement, state, onReturnOps, onSalvageAd)
           <div class="settle-section-title" style="color:#0284c7;">账目</div>
           <div class="settle-row"><span>机票收入</span><span class="text-green">+${formatMoney(settlement.ticketRevenue)}</span></div>
           ${settlement.missionBonus > 0 ? `<div class="settle-row"><span>加急任务奖励</span><span class="text-green">+${formatMoney(settlement.missionBonus)}</span></div>` : ''}
+          ${settlement.challengeBonus > 0 ? `<div class="settle-row"><span>随机挑战奖励 (${settlement.challengeTitle})</span><span class="text-green">+${formatMoney(settlement.challengeBonus)}</span></div>` : ''}
           <div class="settle-row"><span>燃油费用</span><span class="text-red">-${formatMoney(settlement.fuelCost)}</span></div>
           <div class="settle-row"><span>机组工资</span><span class="text-red">-${formatMoney(settlement.crewCost)}</span></div>
           <div class="settle-row"><span>着陆机场费</span><span class="text-red">-${formatMoney(settlement.landingFee)}</span></div>
@@ -630,7 +631,7 @@ export function openWelfareModal(state, onClaimGoal, onClaimBonus) {
   };
 }
 
-export function openGameMenuModal({ inFlight = false, onResume, onAbortFlight, onResetSave }) {
+export function openGameMenuModal({ inFlight = false, onOpenSettings, onResume, onAbortFlight, onResetSave }) {
   const c = showModal(`
     <div class="modal-header blue">
       <span>⚙ 游戏菜单</span>
@@ -638,6 +639,7 @@ export function openGameMenuModal({ inFlight = false, onResume, onAbortFlight, o
     </div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
       ${inFlight ? `<button class="btn-action btn-green" id="btn-menu-resume" type="button">继续当前飞行</button>` : ''}
+      <button class="btn-action btn-gold" id="btn-menu-settings" type="button">🎨 背景主题、随机天气与挑战设置</button>
       ${inFlight ? `<button class="btn-action btn-gray" id="btn-menu-abort" type="button">中止飞行并返回运营中心</button>` : ''}
       <button class="btn-action btn-gray" id="btn-menu-reset" type="button">重置存档（恢复初始机队与 $508,331）</button>
     </div>
@@ -645,6 +647,9 @@ export function openGameMenuModal({ inFlight = false, onResume, onAbortFlight, o
   c.querySelector('#btn-close-modal').onclick = () => {
     closeModal();
     if (onResume) onResume();
+  };
+  c.querySelector('#btn-menu-settings').onclick = () => {
+    if (onOpenSettings) onOpenSettings();
   };
   if (inFlight) {
     c.querySelector('#btn-menu-resume').onclick = () => {
@@ -660,6 +665,86 @@ export function openGameMenuModal({ inFlight = false, onResume, onAbortFlight, o
     closeModal();
     onResetSave();
   };
+}
+
+export function openSettingsModal(settings, onSave, onClose) {
+  const themes = [
+    { id: 'auto', icon: '🌐', name: '自动匹配', desc: '根据航线城市地貌与昼夜自动切换' },
+    { id: 'coast', icon: '🌴', name: '阳光海岛', desc: '碧蓝晴空、热带棕榈与暖阳海岸' },
+    { id: 'sunset', icon: '🌇', name: '金色日落', desc: '暮色晚霞、金色余晖与剪影天际线' },
+    { id: 'night', icon: '🌃', name: '璀璨夜景', desc: '满天繁星、弯月、亮灯城市与跑道夜灯' },
+    { id: 'snow', icon: '🏔', name: '雪域高原', desc: '雪顶山峰、雾凇松林与飘雪气候' },
+    { id: 'desert', icon: '🏜', name: '黄金大漠', desc: '金色沙丘、暖色荒漠与绿洲棕榈' }
+  ];
+
+  function render() {
+    const c = showModal(`
+      <div class="modal-header blue">
+        <span>🎨 背景主题、随机天气与随机挑战设置</span>
+        <button class="btn-pill btn-slate-pill" id="btn-close-modal" type="button">保存并返回</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:16px;">
+        <div>
+          <div style="font-size:14px;font-weight:900;color:#1e3a5f;margin-bottom:8px;">飞行场景背景主题（可随时切换）</div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;">
+            ${themes
+              .map(t => {
+                const active = settings.theme === t.id;
+                return `
+                  <button type="button" data-theme-id="${t.id}" style="text-align:left;padding:10px 12px;border-radius:12px;border:2px solid ${active ? '#2563eb' : '#cbd5e1'};background:${active ? '#dbeafe' : '#fff'};cursor:pointer;display:flex;flex-direction:column;gap:3px;">
+                    <strong style="font-size:14px;color:#0f172a;">${t.icon} ${t.name} ${active ? '✓' : ''}</strong>
+                    <span style="font-size:11.5px;color:#475569;font-weight:600;">${t.desc}</span>
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+
+        <div>
+          <div style="font-size:14px;font-weight:900;color:#1e3a5f;margin-bottom:8px;">飞行动态难度开关</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <label style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background:#fff;border:1px solid #cbd5e1;border-radius:12px;cursor:pointer;">
+              <div>
+                <div style="font-size:14px;font-weight:900;color:#0f172a;">⛈ 随机天气系统</div>
+                <div style="font-size:12px;color:#64748b;font-weight:600;">开启后将随机遇到降雨湿滑跑道、暴雪、高空雷暴区与风切变；关闭后固定为晴朗微风</div>
+              </div>
+              <input id="chk-random-weather" type="checkbox" ${settings.randomWeather ? 'checked' : ''} style="width:20px;height:20px;accent-color:#2563eb;flex-shrink:0;margin-left:10px;" />
+            </label>
+            <label style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background:#fff;border:1px solid #cbd5e1;border-radius:12px;cursor:pointer;">
+              <div>
+                <div style="font-size:14px;font-weight:900;color:#0f172a;">🚨 随机飞行挑战</div>
+                <div style="font-size:12px;color:#64748b;font-weight:600;">开启后途中可能触发单发失效、医疗急救或空管走廊任务（完成后有高额奖金）；关闭后专注平稳飞行</div>
+              </div>
+              <input id="chk-random-challenges" type="checkbox" ${settings.randomChallenges ? 'checked' : ''} style="width:20px;height:20px;accent-color:#2563eb;flex-shrink:0;margin-left:10px;" />
+            </label>
+          </div>
+        </div>
+      </div>
+    `);
+
+    c.querySelector('#btn-close-modal').onclick = () => {
+      closeModal();
+      if (onClose) onClose();
+    };
+    c.querySelectorAll('[data-theme-id]').forEach(btn => {
+      btn.onclick = () => {
+        settings.theme = btn.dataset.themeId;
+        onSave();
+        render();
+      };
+    });
+    c.querySelector('#chk-random-weather').onchange = (e) => {
+      settings.randomWeather = e.target.checked;
+      onSave();
+    };
+    c.querySelector('#chk-random-challenges').onchange = (e) => {
+      settings.randomChallenges = e.target.checked;
+      onSave();
+    };
+  }
+
+  render();
 }
 
 export function openSoundModal(sound, onChanged, onClose) {

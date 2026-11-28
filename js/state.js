@@ -15,6 +15,11 @@ export function createInitialState() {
     selectedPlaneUid: 'plane_180',
     hangarPage: 0,
     nextTailNum: 184,
+    settings: {
+      theme: 'auto', // 'auto' | 'coast' | 'sunset' | 'night' | 'snow' | 'desert'
+      randomWeather: true,
+      randomChallenges: true
+    },
     fleet: [
       {
         uid: 'plane_9',
@@ -136,7 +141,12 @@ export function loadState() {
     if (!parsed || !Array.isArray(parsed.fleet) || parsed.fleet.length === 0) {
       return createInitialState();
     }
-    return { ...createInitialState(), ...parsed };
+    const def = createInitialState();
+    return {
+      ...def,
+      ...parsed,
+      settings: { ...def.settings, ...(parsed.settings || {}) }
+    };
   } catch (_) {
     return createInitialState();
   }
