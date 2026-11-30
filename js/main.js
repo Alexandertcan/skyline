@@ -8,20 +8,21 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261130d';
-import { sound } from './audio.js?v=20261130d';
-import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261130d';
+} from './data.js?v=20261130e';
+import { sound } from './audio.js?v=20261130e';
+import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261130e';
 import {
   computeFlightSettlement,
   computeGlideSlopeDots,
   createFlightSession,
   finishBoarding,
   getRemainingKm,
+  getSignedRemainingKm,
   showRadio,
   startEngines,
   stepFlight
-} from './physics.js?v=20261130d';
-import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261130d';
+} from './physics.js?v=20261130e';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261130e';
 import {
   closeModal,
   openBankModal,
@@ -36,7 +37,7 @@ import {
   openWelfareModal,
   renderOpsCenter,
   showModal
-} from './ui.js?v=20261130d';
+} from './ui.js?v=20261130e';
 
 let state = loadState();
 let currentScreen = 'ops';
@@ -498,14 +499,26 @@ function syncFlightControlsUI() {
   const destName = sim.headingReversed ? sim.origin.name : sim.dest.name;
   document.getElementById('hud-route-cities').textContent = `${origName} → ${destName}`;
 
-  const remKm = getRemainingKm(sim);
-  const progressPct = sim.headingReversed
-    ? Math.max(0, Math.min(100, ((sim.totalDistKm - remKm) / Math.max(1, sim.totalDistKm)) * 100))
-    : Math.max(0, Math.min(100, (sim.traveledKm / Math.max(1, sim.totalDistKm)) * 100));
+  const signedRemKm = getSignedRemainingKm(sim);
+  const rawProgress = sim.headingReversed
+    ? ((sim.totalDistKm - signedRemKm) / Math.max(1, sim.totalDistKm)) * 100
+    : (sim.traveledKm / Math.max(1, sim.totalDistKm)) * 100;
+  const fillPct = Math.max(0, Math.min(100, rawProgress));
+  const markerPct = Math.max(0, Math.min(99, rawProgress));
 
-  document.getElementById('hud-route-fill').style.width = `${progressPct}%`;
-  document.getElementById('hud-route-marker').style.left = `${progressPct}%`;
-  document.getElementById('hud-dist-rem').textContent = `${Math.round(remKm)} 公里`;
+  const fillEl = document.getElementById('hud-route-fill');
+  fillEl.style.width = `${fillPct}%`;
+  fillEl.style.background = signedRemKm < 0 ? 'linear-gradient(90deg, #f59e0b, #ef4444)' : '';
+  document.getElementById('hud-route-marker').style.left = `${markerPct}%`;
+  const distEl = document.getElementById('hud-dist-rem');
+  if (signedRemKm < 0) {
+    const over = Math.abs(signedRemKm);
+    distEl.textContent = `超出 +${over < 10 ? over.toFixed(1) : Math.round(over)} 公里`;
+    distEl.style.color = '#fbbf24';
+  } else {
+    distEl.textContent = `${Math.round(signedRemKm)} 公里`;
+    distEl.style.color = '';
+  }
 
   // Satisfaction
   const sat = Math.round(sim.satisfaction);

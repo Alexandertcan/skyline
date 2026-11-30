@@ -3147,6 +3147,7 @@ function createFlightSession({ plane, model, origin, dest, flightConfig, hiredCr
     // Route & time
     totalDistKm: distKm,
     traveledKm: 0,
+    maxTraveledKm: 0,
     headingReversed: false,
     turnAngle: 0, // 0 rad = facing right, Math.PI rad = facing left
     gearBounce: 0,
@@ -3265,11 +3266,15 @@ function showWarning(sim, text, duration = 1.8) {
   sim.warningTimer = duration;
 }
 
-function getRemainingKm(sim) {
+function getSignedRemainingKm(sim) {
   if (!sim.headingReversed) {
-    return Math.max(0, sim.totalDistKm - sim.traveledKm);
+    return sim.totalDistKm - sim.traveledKm;
   }
-  return Math.max(0, sim.traveledKm);
+  return sim.traveledKm;
+}
+
+function getRemainingKm(sim) {
+  return Math.max(0, getSignedRemainingKm(sim));
 }
 
 function stepFlight(sim, rawDt) {
@@ -3599,27 +3604,28 @@ function stepFlightSub(sim, dt, rawDt) {
     }
   }
 
-  // Distance progression
+  // Distance progression (1 km = 220 world px; synced 1:1 with runway markings)
   const effectiveWind = sim.headingReversed ? -sim.windKt : sim.windKt;
   const groundSpeed = Math.max(0, sim.airspeed + effectiveWind * 0.45);
   const kmPerSec = groundSpeed * 0.0076;
   const deltaKm = kmPerSec * dt;
-  sim.xWorldPx += groundSpeed * 1.4 * dt;
+  sim.xWorldPx += deltaKm * 220;
 
   if (!sim.headingReversed) {
     sim.traveledKm += deltaKm;
   } else {
     sim.traveledKm -= deltaKm;
   }
+  sim.maxTraveledKm = Math.max(sim.maxTraveledKm || 0, sim.traveledKm);
 
-  const remKm = getRemainingKm(sim);
+  const signedRemKm = getSignedRemainingKm(sim);
 
   // Contextual Radio & Cabin Logic
-  updateCalloutsAndCabin(sim, dt, rawDt, remKm);
+  updateCalloutsAndCabin(sim, dt, rawDt, signedRemKm);
 
   // Touchdown / Runway checks
   if (sim.altitude <= 0) {
-    handleGroundContact(sim, remKm);
+    handleGroundContact(sim, signedRemKm);
   }
 }
 
@@ -3736,7 +3742,7 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
   }
 
   // Too Low Gear GPWS alert near destination runway
-  if (sim.hasTakenOff && remKm < 16 && sim.altitude > 40 && sim.altitude < 650 && !sim.gearDown && sim.vspeed < -100) {
+  if (sim.hasTakenOff && remKm > -2 && remKm < 16 && sim.altitude > 40 && sim.altitude < 650 && !sim.gearDown && sim.vspeed < -100) {
     sim.gearWarnCooldown -= rawDt;
     if (sim.gearWarnCooldown <= 0) {
       showWarning(sim, 'TOO LOW GEAR! 请立即放下起落架!', 2.4);
@@ -3746,7 +3752,7 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
   }
 
   // Radio Altimeter GPWS Callouts on final approach
-  if (sim.hasTakenOff && remKm < 26 && sim.vspeed < -80) {
+  if (sim.hasTakenOff && remKm > -2 && remKm < 26 && sim.vspeed < -80) {
     const marks = [
       { alt: 1000, key: 1000 },
       { alt: 500, key: 500 },
@@ -3776,33 +3782,33 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
 }
 
 function handleGroundContact(sim, remKm) {
+  const impactVs = Math.round(Math.abs(sim.vspeed));
   sim.altitude = 0;
   if (sim.vspeed < 0) sim.vspeed = 0;
 
-  // Before takeoff: still on departure runway
+  // Before takeoff: still on 10 km departure runway [-0.8 .. 9.2 km]
   if (!sim.hasTakenOff) {
     sim.vspeed = 0;
-    if (sim.traveledKm > 4.5) {
+    if (sim.traveledKm > 9.2) {
       triggerCrash(sim, '起飞滑跑冲出跑道');
     }
     return;
   }
 
-  // Signed distance to target runway (handles overshoot even after U-turn return)
+  // Signed distance to target 10 km runway [-1.0 .. +9.0 km] (handles overshoot even after U-turn return)
   const signedRemKm = sim.headingReversed ? sim.traveledKm : sim.totalDistKm - sim.traveledKm;
-  const inRunwayZone = signedRemKm <= 3.2 && signedRemKm >= -1.2;
+  const inRunwayZone = signedRemKm <= 9.0 && signedRemKm >= -1.0;
 
   if (!inRunwayZone) {
-    triggerCrash(sim, signedRemKm > 3.2 ? '未抵达跑道提前坠地' : '冲出跑道末端');
+    triggerCrash(sim, signedRemKm > 9.0 ? '未抵达跑道提前坠地' : '冲出跑道末端');
     return;
   }
 
   if (!sim.touchdownRecorded) {
     sim.touchdownRecorded = true;
     sim.touchdownSpeed = Math.round(sim.airspeed);
-    sim.touchdownSinkRate = Math.round(Math.abs(sim.vspeed));
-    sim.gearBounce = Math.min(7, Math.max(1.5, sim.touchdownSinkRate / 210));
-    sim.vspeed = 0;
+    sim.touchdownSinkRate = impactVs;
+    sim.gearBounce = Math.min(7, Math.max(1.5, impactVs / 210));
 
     if (!sim.gearDown) {
       triggerCrash(sim, '未放下起落架');
@@ -4186,7 +4192,8 @@ function renderWorldCanvas(sim, canvas) {
   }
 
   // Weather effects (rain / storm / snow)
-  if (sim.inStorm || (sim.wetRunway && remKm < 38) || sim.snowing || theme === 'snow') {
+  const signedRem = getSignedRemainingKm(sim);
+  if (sim.inStorm || (sim.wetRunway && signedRem > -8 && signedRem < 38) || sim.snowing || theme === 'snow') {
     drawWeatherEffects(ctx, w, h, sim, theme);
   }
 
@@ -4402,50 +4409,171 @@ function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, theme, pal) {
     }
   }
 
-  // Detailed Airport Terminal + Jetbridge + Control Tower near departure or arrival
-  const remKm = getRemainingKm(sim);
-  const nearOrigin = sim.traveledKm < 3.6;
-  const nearDest = remKm < 4.8;
-  if (nearOrigin || nearDest) {
-    const towerOffset = nearOrigin
-      ? w * 0.65 - sim.traveledKm * 320
-      : w * 0.42 + (remKm - 0.5) * 320;
-    drawAirportComplex(ctx, towerOffset, groundY, theme === 'night' || theme === 'sunset');
+  // Natural open ground baseline (so runway does NOT extend infinitely across the world!)
+  ctx.fillStyle = pal.ground;
+  ctx.fillRect(0, groundY - 2, w, h - groundY + 4);
+
+  // Subtle natural terrain texture bands scrolling with ground speed
+  const texScroll = (sim.xWorldPx * 1.0) % 140;
+  ctx.fillStyle = theme === 'snow'
+    ? 'rgba(203, 213, 225, 0.45)'
+    : theme === 'desert'
+    ? 'rgba(180, 120, 56, 0.22)'
+    : 'rgba(60, 110, 62, 0.16)';
+  for (let x = -140; x < w + 140; x += 140) {
+    ctx.fillRect(x - texScroll, groundY + 6, 56, 4);
+    ctx.fillRect(x - texScroll + 75, groundY + 22, 34, 3);
   }
 
-  // Runway Apron & Surface
-  ctx.fillStyle = theme === 'snow' ? '#475569' : '#262b33';
-  ctx.fillRect(0, groundY - 2, w, 38);
+  // Finite 10 km Departure & Arrival Airports (exact 220 px = 1 km, 2,200 px = 10 km)
+  const RW_PX_PER_KM = 220;
+  const planeX = w * 0.42;
+  const signedRem = getSignedRemainingKm(sim);
+  const lit = theme === 'night' || theme === 'sunset';
 
-  // Runway edge shoulders
-  ctx.fillStyle = '#eab308';
-  ctx.fillRect(0, groundY, w, 2);
+  const drawDep = !sim.hasTakenOff ||
+    (!sim.headingReversed && sim.traveledKm < 16) ||
+    (sim.headingReversed && (sim.maxTraveledKm || 0) <= 11 && sim.traveledKm < 16);
 
-  // Runway centerline dashes & threshold piano keys
-  ctx.fillStyle = '#f8fafc';
-  const dashScroll = (sim.xWorldPx * 1.15) % 80;
-  for (let x = -80; x < w + 80; x += 80) {
-    ctx.fillRect(x - dashScroll, groundY + 14, 42, 4.5);
+  if (drawDep) {
+    const depStartX = planeX + (-0.8 - sim.traveledKm) * RW_PX_PER_KM;
+    const depEndX = planeX + (9.2 - sim.traveledKm) * RW_PX_PER_KM;
+    if (depEndX > -220 && depStartX < w + 220) {
+      drawAirportComplex(ctx, depStartX + 275, groundY, lit, theme, sim.origin.name);
+      drawFiniteRunway(ctx, depStartX, depEndX, groundY, sim, theme, false);
+    }
   }
 
-  // Runway edge lights
-  for (let x = -80; x < w + 80; x += 120) {
-    const lx = x - dashScroll;
-    ctx.fillStyle = sim.wetRunway ? '#7dd3fc' : '#fef08a';
-    ctx.beginPath();
-    ctx.arc(lx, groundY + 2, 2.8, 0, Math.PI * 2);
-    ctx.fill();
-    if (theme === 'night') {
-      ctx.fillStyle = 'rgba(254, 240, 138, 0.22)';
+  const drawArr = sim.hasTakenOff &&
+    signedRem > -9 &&
+    signedRem < 18 &&
+    !(sim.headingReversed && (sim.maxTraveledKm || 0) <= 11);
+
+  if (drawArr) {
+    const arrStartX = planeX + (signedRem - 9.0) * RW_PX_PER_KM;
+    const arrEndX = planeX + (signedRem + 1.0) * RW_PX_PER_KM;
+    if (arrEndX > -260 && arrStartX < w + 260) {
+      const targetCity = sim.headingReversed ? sim.origin : sim.dest;
+      drawAirportComplex(ctx, arrStartX + 980, groundY, lit, theme, targetCity.name);
+      drawFiniteRunway(ctx, arrStartX, arrEndX, groundY, sim, theme, true);
+    }
+  }
+}
+
+function drawFiniteRunway(ctx, rwStartX, rwEndX, groundY, sim, theme, isArrival) {
+  const rwWidth = rwEndX - rwStartX;
+  const visLeft = Math.max(-40, rwStartX);
+  const visRight = Math.min(ctx.canvas.width + 40, rwEndX);
+  if (visRight <= visLeft) return;
+
+  // Approach Lighting System (ALS) strobing rabbit lights ahead of landing threshold
+  if (isArrival && rwStartX > -280) {
+    const pulse = Math.floor(performance.now() / 130) % 6;
+    for (let i = 0; i < 6; i++) {
+      const ax = rwStartX - 24 - i * 32;
+      ctx.fillStyle = i === pulse ? '#ffffff' : 'rgba(254, 240, 138, 0.72)';
       ctx.beginPath();
-      ctx.arc(lx, groundY + 2, 9, 0, Math.PI * 2);
+      ctx.arc(ax, groundY + 14, i === pulse ? 4.2 : 2.6, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
-  // Foreground earth / grass / sand / snow
-  ctx.fillStyle = pal.ground;
-  ctx.fillRect(0, groundY + 36, w, h - groundY);
+  // Concrete apron shoulders & finite asphalt deck
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(visLeft, groundY - 4, visRight - visLeft, 44);
+  ctx.fillStyle = theme === 'snow' ? '#475569' : '#262b33';
+  ctx.fillRect(visLeft, groundY - 1, visRight - visLeft, 36);
+
+  // Edge yellow shoulder stripes (bounded cleanly inside runway)
+  ctx.fillStyle = '#eab308';
+  ctx.fillRect(visLeft, groundY + 1, visRight - visLeft, 2);
+  ctx.fillRect(visLeft, groundY + 31, visRight - visLeft, 2);
+
+  // Blast-pad yellow chevrons at start & end of 10 km runway
+  ctx.strokeStyle = '#facc15';
+  ctx.lineWidth = 2.4;
+  [rwStartX + 8, rwEndX - 46].forEach((bx, endIdx) => {
+    if (bx + 44 < visLeft || bx > visRight) return;
+    for (let cx = 0; cx < 34; cx += 11) {
+      ctx.beginPath();
+      if (endIdx === 0) {
+        ctx.moveTo(bx + cx + 10, groundY + 5);
+        ctx.lineTo(bx + cx, groundY + 16);
+        ctx.lineTo(bx + cx + 10, groundY + 27);
+      } else {
+        ctx.moveTo(bx + cx, groundY + 5);
+        ctx.lineTo(bx + cx + 10, groundY + 16);
+        ctx.lineTo(bx + cx, groundY + 27);
+      }
+      ctx.stroke();
+    }
+  });
+
+  // Runway threshold piano keys (at both ends)
+  ctx.fillStyle = '#f8fafc';
+  [rwStartX + 54, rwEndX - 84].forEach(px => {
+    if (px + 32 < visLeft || px > visRight) return;
+    for (let bar = 0; bar < 4; bar++) {
+      ctx.fillRect(px, groundY + 5 + bar * 6.5, 28, 3.6);
+    }
+  });
+
+  // Runway designation numbers ("09" / "27")
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'center';
+  if (rwStartX + 104 >= visLeft && rwStartX + 104 <= visRight) {
+    ctx.fillText('09', rwStartX + 104, groundY + 20);
+  }
+  if (rwEndX - 104 >= visLeft && rwEndX - 104 <= visRight) {
+    ctx.fillText('27', rwEndX - 104, groundY + 20);
+  }
+  ctx.textAlign = 'left';
+
+  // Touchdown zone aiming blocks
+  [rwStartX + 210, rwEndX - 246].forEach(tx => {
+    if (tx + 36 < visLeft || tx > visRight) return;
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(tx, groundY + 6, 36, 4.5);
+    ctx.fillRect(tx, groundY + 22, 36, 4.5);
+  });
+
+  // Centerline dashes anchored strictly inside [rwStartX + 125 .. rwEndX - 125]
+  const dashStart = Math.max(rwStartX + 125, Math.floor((visLeft - rwStartX) / 72) * 72 + rwStartX);
+  const dashEnd = Math.min(rwEndX - 125, visRight);
+  ctx.fillStyle = '#f8fafc';
+  for (let x = dashStart; x < dashEnd; x += 72) {
+    ctx.fillRect(x, groundY + 14.5, 38, 4);
+  }
+
+  // Edge lights bounded strictly to runway length
+  const lightStart = Math.max(rwStartX + 50, Math.floor((visLeft - rwStartX) / 110) * 110 + rwStartX);
+  for (let lx = lightStart; lx <= Math.min(rwEndX - 50, visRight); lx += 110) {
+    ctx.fillStyle = sim.wetRunway ? '#7dd3fc' : '#fef08a';
+    ctx.beginPath();
+    ctx.arc(lx, groundY + 2, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    if (theme === 'night') {
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.22)';
+      ctx.beginPath();
+      ctx.arc(lx, groundY + 2, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Green threshold lights (start) & Red end-of-runway stop lights (end)
+  if (rwStartX + 48 >= visLeft && rwStartX + 48 <= visRight) {
+    ctx.fillStyle = '#22c55e';
+    for (let ly = groundY + 4; ly <= groundY + 28; ly += 8) {
+      ctx.beginPath(); ctx.arc(rwStartX + 48, ly, 2.8, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  if (rwEndX - 48 >= visLeft && rwEndX - 48 <= visRight) {
+    ctx.fillStyle = '#ef4444';
+    for (let ly = groundY + 4; ly <= groundY + 28; ly += 8) {
+      ctx.beginPath(); ctx.arc(rwEndX - 48, ly, 2.8, 0, Math.PI * 2); ctx.fill();
+    }
+  }
 }
 
 function drawPalmTree(ctx, tx, groundY) {
@@ -4525,72 +4653,234 @@ function drawPineTree(ctx, tx, groundY, snowDusted) {
   ctx.restore();
 }
 
-function drawAirportComplex(ctx, towerX, groundY, lit) {
+function drawAirportComplex(ctx, anchorX, groundY, lit, theme, cityName = '') {
   ctx.save();
-  // Terminal building
-  const termX = towerX - 185;
-  // Concrete base
-  ctx.fillStyle = '#cbd5e1';
-  ctx.fillRect(termX, groundY - 52, 155, 52);
-  // Sloped cantilevered canopy roof
+
+  // 1. Maintenance Hangar (left of terminal)
+  const hangarX = anchorX - 370;
+  ctx.fillStyle = '#64748b';
+  ctx.fillRect(hangarX, groundY - 56, 118, 56);
+  // Arched hangar roof
   ctx.fillStyle = '#334155';
   ctx.beginPath();
-  ctx.moveTo(termX - 12, groundY - 52);
-  ctx.lineTo(termX + 168, groundY - 64);
-  ctx.lineTo(termX + 162, groundY - 50);
-  ctx.lineTo(termX - 8, groundY - 46);
+  ctx.moveTo(hangarX - 6, groundY - 56);
+  ctx.quadraticCurveTo(hangarX + 59, groundY - 78, hangarX + 124, groundY - 56);
   ctx.closePath();
   ctx.fill();
-  // Glass curtain wall
-  ctx.fillStyle = lit ? '#fde047' : '#38bdf8';
-  ctx.fillRect(termX + 10, groundY - 42, 134, 28);
-  ctx.strokeStyle = '#1e293b';
-  ctx.lineWidth = 1.5;
-  for (let mx = termX + 28; mx < termX + 140; mx += 22) {
-    ctx.beginPath();
-    ctx.moveTo(mx, groundY - 42);
-    ctx.lineTo(mx, groundY - 14);
-    ctx.stroke();
+  // Steel ribs
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 1.4;
+  for (let rx = hangarX + 16; rx < hangarX + 110; rx += 22) {
+    ctx.beginPath(); ctx.moveTo(rx, groundY - 56); ctx.lineTo(rx, groundY); ctx.stroke();
   }
-  // Jetbridge arm
-  ctx.fillStyle = '#94a3b8';
-  ctx.fillRect(termX + 150, groundY - 30, 32, 9);
-  ctx.fillStyle = '#475569';
-  ctx.fillRect(termX + 174, groundY - 30, 4, 30);
+  // Open dark hangar bay & warm interior work lights
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(hangarX + 20, groundY - 40, 78, 40);
+  if (lit) {
+    ctx.fillStyle = 'rgba(253, 224, 71, 0.25)';
+    ctx.fillRect(hangarX + 22, groundY - 38, 74, 38);
+  }
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(hangarX + 18, groundY - 43, 82, 3);
 
-  // Control Tower (tapered shaft + cab + radar)
+  // 2. Aviation Fuel Farm + Animated Windsock
+  const fuelX = anchorX - 242;
+  [0, 1].forEach(idx => {
+    const ty = groundY - 12 - idx * 14;
+    ctx.fillStyle = '#f1f5f9';
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(fuelX, ty, 38, 11, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(fuelX + 15, ty + 1, 6, 9);
+  });
+  // Windsock pole & fluttering sock
+  const wsX = fuelX + 46;
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(wsX, groundY); ctx.lineTo(wsX, groundY - 46); ctx.stroke();
+  const wave = Math.sin(performance.now() * 0.008) * 3;
+  ctx.fillStyle = '#f97316';
+  ctx.beginPath();
+  ctx.moveTo(wsX, groundY - 45);
+  ctx.lineTo(wsX + 22, groundY - 42 + wave);
+  ctx.lineTo(wsX + 22, groundY - 36 + wave);
+  ctx.lineTo(wsX, groundY - 37);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(wsX + 7, groundY - 43 + wave * 0.3, 6, 5.5);
+
+  // 3. Grand Two-Tier International Terminal
+  const termX = anchorX - 180;
+  const termW = 228;
+  // Base concrete concourse
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(termX, groundY - 64, termW, 64);
+  // Lower stone fascia
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(termX, groundY - 16, termW, 16);
+  // Sweeping vaulted wing canopy roof
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.moveTo(termX - 18, groundY - 64);
+  ctx.quadraticCurveTo(termX + termW * 0.5, groundY - 86, termX + termW + 22, groundY - 68);
+  ctx.lineTo(termX + termW + 14, groundY - 58);
+  ctx.quadraticCurveTo(termX + termW * 0.5, groundY - 72, termX - 12, groundY - 56);
+  ctx.closePath();
+  ctx.fill();
+  // Skylight roof accents
+  ctx.fillStyle = lit ? '#bae6fd' : '#38bdf8';
+  ctx.fillRect(termX + 28, groundY - 72, 64, 4);
+  ctx.fillRect(termX + 124, groundY - 72, 64, 4);
+
+  // Illuminated Terminal Airport Signboard
+  if (cityName) {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(termX + 54, groundY - 62, 120, 12);
+    ctx.fillStyle = '#fde047';
+    ctx.font = 'bold 8.5px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`${cityName}国际机场`, termX + 114, groundY - 53);
+    ctx.textAlign = 'left';
+  }
+
+  // Two-story glass curtain wall with steel mullions
+  const glassGrad = ctx.createLinearGradient(0, groundY - 48, 0, groundY - 16);
+  if (lit) {
+    glassGrad.addColorStop(0, '#fde68a');
+    glassGrad.addColorStop(1, '#f59e0b');
+  } else {
+    glassGrad.addColorStop(0, '#7dd3fc');
+    glassGrad.addColorStop(1, '#0284c7');
+  }
+  ctx.fillStyle = glassGrad;
+  ctx.fillRect(termX + 10, groundY - 48, termW - 20, 32);
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(termX + 10, groundY - 33, termW - 20, 2.2); // Mezzanine deck bar
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1.4;
+  for (let mx = termX + 28; mx < termX + termW - 14; mx += 20) {
+    ctx.beginPath(); ctx.moveTo(mx, groundY - 48); ctx.lineTo(mx, groundY - 16); ctx.stroke();
+  }
+
+  // Dual Articulated Glass Jetbridges
+  [termX + termW - 4, termX + termW - 64].forEach((jx, idx) => {
+    const jw = idx === 0 ? 44 : 34;
+    const jy = idx === 0 ? groundY - 32 : groundY - 26;
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(jx, jy, jw, 9);
+    ctx.fillStyle = lit ? '#fef08a' : '#38bdf8';
+    ctx.fillRect(jx + 6, jy + 2, jw - 14, 4);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(jx + jw - 8, jy + 9, 4, groundY - (jy + 9));
+  });
+
+  // Apron ground service vehicle (fuel / shuttle bus)
+  const vehX = termX + termW + 8;
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(vehX, groundY - 12, 26, 9);
+  ctx.fillStyle = '#0284c7';
+  ctx.fillRect(vehX + 16, groundY - 12, 10, 5);
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.arc(vehX + 6, groundY - 2, 3, 0, Math.PI * 2);
+  ctx.arc(vehX + 21, groundY - 2, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 4. Sculpted Air Traffic Control Tower (right of terminal)
+  const twX = anchorX + 94;
+  // Podium base
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(twX - 18, groundY - 18, 46, 18);
+  // Tapered concrete shaft + vertical ribs
   ctx.fillStyle = '#e2e8f0';
   ctx.beginPath();
-  ctx.moveTo(towerX - 9, groundY);
-  ctx.lineTo(towerX - 5, groundY - 124);
-  ctx.lineTo(towerX + 15, groundY - 124);
-  ctx.lineTo(towerX + 19, groundY);
+  ctx.moveTo(twX - 12, groundY - 18);
+  ctx.lineTo(twX - 7, groundY - 142);
+  ctx.lineTo(twX + 17, groundY - 142);
+  ctx.lineTo(twX + 22, groundY - 18);
   ctx.closePath();
   ctx.fill();
-  // Observation gallery
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(twX + 5, groundY - 18); ctx.lineTo(twX + 5, groundY - 142); ctx.stroke();
+
+  // Intermediate equipment balcony
   ctx.fillStyle = '#475569';
-  ctx.fillRect(towerX - 15, groundY - 128, 40, 6);
-  // Angled glass cab
+  ctx.fillRect(twX - 14, groundY - 96, 38, 6);
+
+  // Observation gallery & cantilevered deck
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(twX - 20, groundY - 146, 50, 7);
+  // Angled multi-pane glass control cab
   ctx.fillStyle = lit ? '#7dd3fc' : '#0ea5e9';
   ctx.beginPath();
-  ctx.moveTo(towerX - 14, groundY - 128);
-  ctx.lineTo(towerX - 20, groundY - 148);
-  ctx.lineTo(towerX + 30, groundY - 148);
-  ctx.lineTo(towerX + 24, groundY - 128);
+  ctx.moveTo(twX - 18, groundY - 146);
+  ctx.lineTo(twX - 26, groundY - 168);
+  ctx.lineTo(twX + 36, groundY - 168);
+  ctx.lineTo(twX + 28, groundY - 146);
   ctx.closePath();
   ctx.fill();
-  // Cab roof & rotating radar antenna
+  // Cab mullions & interior radar glow
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 1.3;
+  for (let cx = twX - 10; cx <= twX + 20; cx += 10) {
+    ctx.beginPath(); ctx.moveTo(cx, groundY - 168); ctx.lineTo(cx, groundY - 146); ctx.stroke();
+  }
+  if (lit) {
+    ctx.fillStyle = 'rgba(74, 222, 128, 0.75)';
+    ctx.fillRect(twX - 8, groundY - 157, 8, 5);
+    ctx.fillRect(twX + 6, groundY - 157, 8, 5);
+  }
+
+  // Cab roof, dual antennas, rotating primary radar & blinking red beacon
   ctx.fillStyle = '#1e293b';
-  ctx.fillRect(towerX - 22, groundY - 153, 54, 6);
+  ctx.fillRect(twX - 28, groundY - 174, 66, 6.5);
   ctx.strokeStyle = '#94a3b8';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(towerX + 5, groundY - 153);
-  ctx.lineTo(towerX + 5, groundY - 166);
+  ctx.moveTo(twX + 5, groundY - 174);
+  ctx.lineTo(twX + 5, groundY - 190);
+  ctx.moveTo(twX - 14, groundY - 174);
+  ctx.lineTo(twX - 14, groundY - 186);
   ctx.stroke();
-  const spinW = Math.max(3, Math.abs(Math.cos(performance.now() * 0.004)) * 16);
+  const spinW = Math.max(3.5, Math.abs(Math.cos(performance.now() * 0.004)) * 20);
   ctx.fillStyle = '#f59e0b';
-  ctx.fillRect(towerX + 5 - spinW / 2, groundY - 168, spinW, 4);
+  ctx.fillRect(twX + 5 - spinW / 2, groundY - 193, spinW, 4.5);
+  // Red obstruction beacon
+  if (Math.floor(performance.now() / 650) % 2 === 0) {
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.arc(twX - 14, groundY - 187, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 5. Tall Apron Floodlight Masts (glowing in dusk / night)
+  [hangarX - 18, twX + 54].forEach(lx => {
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(lx, groundY); ctx.lineTo(lx, groundY - 76); ctx.stroke();
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(lx - 6, groundY - 78, 12, 4);
+    if (lit) {
+      const cone = ctx.createRadialGradient(lx, groundY - 74, 2, lx, groundY - 22, 58);
+      cone.addColorStop(0, 'rgba(254, 249, 195, 0.55)');
+      cone.addColorStop(1, 'rgba(254, 249, 195, 0)');
+      ctx.fillStyle = cone;
+      ctx.beginPath();
+      ctx.moveTo(lx - 4, groundY - 74);
+      ctx.lineTo(lx - 42, groundY);
+      ctx.lineTo(lx + 42, groundY);
+      ctx.lineTo(lx + 4, groundY - 74);
+      ctx.closePath();
+      ctx.fill();
+    }
+  });
+
   ctx.restore();
 }
 
@@ -5027,12 +5317,18 @@ function renderRadar(sim, canvas) {
   }
   ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
 
-  const remKm = getRemainingKm(sim);
-  if (!sim.hasTakenOff || remKm < 25) {
+  const signedRem = getSignedRemainingKm(sim);
+  if (!sim.hasTakenOff && sim.traveledKm < 10) {
     ctx.fillStyle = 'rgba(239, 68, 68, 0.72)';
-    const barW = !sim.hasTakenOff ? Math.max(20, (2.4 - sim.traveledKm) * 50) : 70;
-    const barX = !sim.hasTakenOff ? 18 : Math.max(18, 18 + remKm * 6);
-    ctx.fillRect(barX, h - 16, barW, 14);
+    const barW = Math.max(20, (9.2 - sim.traveledKm) * 14);
+    ctx.fillRect(18, h - 16, Math.min(w - 30, barW), 14);
+  } else if (signedRem > -2 && signedRem < 28) {
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.78)';
+    const barLeft = Math.max(8, 24 + ((signedRem - 9.0) / 30) * (w - 36));
+    const barRight = Math.min(w - 8, 24 + ((signedRem + 1.0) / 30) * (w - 36));
+    if (barRight > barLeft) {
+      ctx.fillRect(barLeft, h - 16, Math.max(16, barRight - barLeft), 14);
+    }
   }
 
   const posFromOrigin = sim.traveledKm;
@@ -5054,9 +5350,14 @@ function renderRadar(sim, canvas) {
   ctx.font = 'bold 10px sans-serif';
   ctx.fillText('雷达', w - 28, 12);
 
-  ctx.fillStyle = '#e2e8f0';
+  ctx.fillStyle = signedRem < 0 ? '#fbbf24' : '#e2e8f0';
   ctx.font = '10px sans-serif';
-  ctx.fillText(!sim.hasTakenOff ? '跑道 2 公里' : `距跑道 ${Math.round(remKm)} 公里`, 28, 12);
+  const radarLabel = !sim.hasTakenOff
+    ? `跑道 ${Math.max(0, 9.2 - sim.traveledKm).toFixed(1)} 公里`
+    : signedRem < 0
+    ? `已飞越 +${Math.abs(signedRem).toFixed(1)} 公里`
+    : `距跑道 ${Math.round(signedRem)} 公里`;
+  ctx.fillText(radarLabel, 28, 12);
 }
 
 // Sharp Retina HiDPI Cabin Cross-Section View
@@ -6657,14 +6958,26 @@ function syncFlightControlsUI() {
   const destName = sim.headingReversed ? sim.origin.name : sim.dest.name;
   document.getElementById('hud-route-cities').textContent = `${origName} → ${destName}`;
 
-  const remKm = getRemainingKm(sim);
-  const progressPct = sim.headingReversed
-    ? Math.max(0, Math.min(100, ((sim.totalDistKm - remKm) / Math.max(1, sim.totalDistKm)) * 100))
-    : Math.max(0, Math.min(100, (sim.traveledKm / Math.max(1, sim.totalDistKm)) * 100));
+  const signedRemKm = getSignedRemainingKm(sim);
+  const rawProgress = sim.headingReversed
+    ? ((sim.totalDistKm - signedRemKm) / Math.max(1, sim.totalDistKm)) * 100
+    : (sim.traveledKm / Math.max(1, sim.totalDistKm)) * 100;
+  const fillPct = Math.max(0, Math.min(100, rawProgress));
+  const markerPct = Math.max(0, Math.min(99, rawProgress));
 
-  document.getElementById('hud-route-fill').style.width = `${progressPct}%`;
-  document.getElementById('hud-route-marker').style.left = `${progressPct}%`;
-  document.getElementById('hud-dist-rem').textContent = `${Math.round(remKm)} 公里`;
+  const fillEl = document.getElementById('hud-route-fill');
+  fillEl.style.width = `${fillPct}%`;
+  fillEl.style.background = signedRemKm < 0 ? 'linear-gradient(90deg, #f59e0b, #ef4444)' : '';
+  document.getElementById('hud-route-marker').style.left = `${markerPct}%`;
+  const distEl = document.getElementById('hud-dist-rem');
+  if (signedRemKm < 0) {
+    const over = Math.abs(signedRemKm);
+    distEl.textContent = `超出 +${over < 10 ? over.toFixed(1) : Math.round(over)} 公里`;
+    distEl.style.color = '#fbbf24';
+  } else {
+    distEl.textContent = `${Math.round(signedRemKm)} 公里`;
+    distEl.style.color = '';
+  }
 
   // Satisfaction
   const sat = Math.round(sim.satisfaction);

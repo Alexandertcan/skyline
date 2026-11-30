@@ -1,6 +1,6 @@
 // 2D Flight Simulation Physics, Events, Weather, and Settlement Logic
 
-import { sound } from './audio.js?v=20261130d';
+import { sound } from './audio.js?v=20261130e';
 
 export function createFlightSession({ plane, model, origin, dest, flightConfig, hiredCrew, mission, settings }) {
   const distKm = flightConfig.distanceKm;
@@ -54,6 +54,7 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
     // Route & time
     totalDistKm: distKm,
     traveledKm: 0,
+    maxTraveledKm: 0,
     headingReversed: false,
     turnAngle: 0, // 0 rad = facing right, Math.PI rad = facing left
     gearBounce: 0,
@@ -172,11 +173,15 @@ export function showWarning(sim, text, duration = 1.8) {
   sim.warningTimer = duration;
 }
 
-export function getRemainingKm(sim) {
+export function getSignedRemainingKm(sim) {
   if (!sim.headingReversed) {
-    return Math.max(0, sim.totalDistKm - sim.traveledKm);
+    return sim.totalDistKm - sim.traveledKm;
   }
-  return Math.max(0, sim.traveledKm);
+  return sim.traveledKm;
+}
+
+export function getRemainingKm(sim) {
+  return Math.max(0, getSignedRemainingKm(sim));
 }
 
 export function stepFlight(sim, rawDt) {
@@ -506,27 +511,28 @@ function stepFlightSub(sim, dt, rawDt) {
     }
   }
 
-  // Distance progression
+  // Distance progression (1 km = 220 world px; synced 1:1 with runway markings)
   const effectiveWind = sim.headingReversed ? -sim.windKt : sim.windKt;
   const groundSpeed = Math.max(0, sim.airspeed + effectiveWind * 0.45);
   const kmPerSec = groundSpeed * 0.0076;
   const deltaKm = kmPerSec * dt;
-  sim.xWorldPx += groundSpeed * 1.4 * dt;
+  sim.xWorldPx += deltaKm * 220;
 
   if (!sim.headingReversed) {
     sim.traveledKm += deltaKm;
   } else {
     sim.traveledKm -= deltaKm;
   }
+  sim.maxTraveledKm = Math.max(sim.maxTraveledKm || 0, sim.traveledKm);
 
-  const remKm = getRemainingKm(sim);
+  const signedRemKm = getSignedRemainingKm(sim);
 
   // Contextual Radio & Cabin Logic
-  updateCalloutsAndCabin(sim, dt, rawDt, remKm);
+  updateCalloutsAndCabin(sim, dt, rawDt, signedRemKm);
 
   // Touchdown / Runway checks
   if (sim.altitude <= 0) {
-    handleGroundContact(sim, remKm);
+    handleGroundContact(sim, signedRemKm);
   }
 }
 
@@ -643,7 +649,7 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
   }
 
   // Too Low Gear GPWS alert near destination runway
-  if (sim.hasTakenOff && remKm < 16 && sim.altitude > 40 && sim.altitude < 650 && !sim.gearDown && sim.vspeed < -100) {
+  if (sim.hasTakenOff && remKm > -2 && remKm < 16 && sim.altitude > 40 && sim.altitude < 650 && !sim.gearDown && sim.vspeed < -100) {
     sim.gearWarnCooldown -= rawDt;
     if (sim.gearWarnCooldown <= 0) {
       showWarning(sim, 'TOO LOW GEAR! 请立即放下起落架!', 2.4);
@@ -653,7 +659,7 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
   }
 
   // Radio Altimeter GPWS Callouts on final approach
-  if (sim.hasTakenOff && remKm < 26 && sim.vspeed < -80) {
+  if (sim.hasTakenOff && remKm > -2 && remKm < 26 && sim.vspeed < -80) {
     const marks = [
       { alt: 1000, key: 1000 },
       { alt: 500, key: 500 },
@@ -683,33 +689,33 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
 }
 
 function handleGroundContact(sim, remKm) {
+  const impactVs = Math.round(Math.abs(sim.vspeed));
   sim.altitude = 0;
   if (sim.vspeed < 0) sim.vspeed = 0;
 
-  // Before takeoff: still on departure runway
+  // Before takeoff: still on 10 km departure runway [-0.8 .. 9.2 km]
   if (!sim.hasTakenOff) {
     sim.vspeed = 0;
-    if (sim.traveledKm > 4.5) {
+    if (sim.traveledKm > 9.2) {
       triggerCrash(sim, '起飞滑跑冲出跑道');
     }
     return;
   }
 
-  // Signed distance to target runway (handles overshoot even after U-turn return)
+  // Signed distance to target 10 km runway [-1.0 .. +9.0 km] (handles overshoot even after U-turn return)
   const signedRemKm = sim.headingReversed ? sim.traveledKm : sim.totalDistKm - sim.traveledKm;
-  const inRunwayZone = signedRemKm <= 3.2 && signedRemKm >= -1.2;
+  const inRunwayZone = signedRemKm <= 9.0 && signedRemKm >= -1.0;
 
   if (!inRunwayZone) {
-    triggerCrash(sim, signedRemKm > 3.2 ? '未抵达跑道提前坠地' : '冲出跑道末端');
+    triggerCrash(sim, signedRemKm > 9.0 ? '未抵达跑道提前坠地' : '冲出跑道末端');
     return;
   }
 
   if (!sim.touchdownRecorded) {
     sim.touchdownRecorded = true;
     sim.touchdownSpeed = Math.round(sim.airspeed);
-    sim.touchdownSinkRate = Math.round(Math.abs(sim.vspeed));
-    sim.gearBounce = Math.min(7, Math.max(1.5, sim.touchdownSinkRate / 210));
-    sim.vspeed = 0;
+    sim.touchdownSinkRate = impactVs;
+    sim.gearBounce = Math.min(7, Math.max(1.5, impactVs / 210));
 
     if (!sim.gearDown) {
       triggerCrash(sim, '未放下起落架');
