@@ -4,12 +4,13 @@ import {
   AIRCRAFT_MODELS,
   CITIES,
   CREW_MEMBERS,
+  REGIONS,
   UPGRADE_DEFS,
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261130e';
-import { GOALS, formatMoney } from './state.js?v=20261130e';
+} from './data.js?v=20261130f';
+import { GOALS, formatMoney } from './state.js?v=20261130f';
 
 export function renderOpsCenter(state, callbacks) {
   const hub = getCityById(state.hubCityId);
@@ -157,20 +158,38 @@ export function closeModal() {
   document.getElementById('modal-overlay').classList.add('hidden');
 }
 
+const BIOME_BADGE = {
+  海岸: { icon: '🏖', color: '#0284c7', bg: '#e0f2fe' },
+  岛屿: { icon: '🏝', color: '#0d9488', bg: '#ccfbf1' },
+  森林: { icon: '🌲', color: '#15803d', bg: '#dcfce7' },
+  沙漠: { icon: '🏜', color: '#b45309', bg: '#fef3c7' },
+  峡谷: { icon: '🪨', color: '#9a3412', bg: '#ffedd5' },
+  雪山: { icon: '🏔', color: '#1e40af', bg: '#dbeafe' },
+  都市: { icon: '🏙', color: '#4338ca', bg: '#e0e7ff' }
+};
+
 export function openDestinationMapModal({ state, plane, readOnly = false, onSelectDest, onRefreshMissions }) {
   const model = AIRCRAFT_MODELS[plane.modelId];
   const origin = getCityById(plane.locationId);
   let activeRegion = origin.region;
+  let biomeFilter = 'all';
   let pickedCityId = null;
 
   function render() {
-    const citiesInRegion = CITIES.filter(c => c.region === activeRegion);
+    const regionCities = CITIES.filter(c => c.region === activeRegion);
+    const filteredCities = biomeFilter === 'all'
+      ? regionCities
+      : regionCities.filter(c => {
+          if (biomeFilter === 'coast') return c.biome === '海岸' || c.biome === '岛屿';
+          if (biomeFilter === 'desert') return c.biome === '沙漠' || c.biome === '峡谷';
+          return c.biome === biomeFilter;
+        });
     const missionCityIds = new Set(state.missions.map(m => m.cityId));
 
-    // Build SVG map
     const mapSvg = buildMapSVG({
       region: activeRegion,
-      cities: citiesInRegion,
+      cities: regionCities,
+      dimmedIds: new Set(regionCities.filter(c => !filteredCities.includes(c)).map(c => c.id)),
       origin,
       planeModel: model,
       fleet: state.fleet,
@@ -184,28 +203,45 @@ export function openDestinationMapModal({ state, plane, readOnly = false, onSele
     const inRange = pickedCity ? dist <= model.rangeKm && pickedCity.id !== origin.id : false;
     const estMin = pickedCity ? (dist / 160).toFixed(1) : '0';
     const mission = pickedCity ? state.missions.find(m => m.cityId === pickedCity.id) : null;
+    const biomeStyle = pickedCity ? (BIOME_BADGE[pickedCity.biome] || BIOME_BADGE['海岸']) : null;
+    const elevDiff = pickedCity ? pickedCity.elevationFt - (origin.elevationFt || 0) : 0;
+
+    const filterBtns = [
+      { id: 'all', label: `全部 (${regionCities.length})` },
+      { id: 'coast', label: '🏖 海湾/海岛' },
+      { id: '森林', label: '🌲 森林' },
+      { id: 'desert', label: '🏜 沙漠/峡谷' },
+      { id: '雪山', label: '🏔 雪山高原' },
+      { id: '都市', label: '🏙 都市' }
+    ];
 
     const container = showModal(`
-      <div class="modal-header blue">
-        <span>🗺 ${readOnly ? '航线网络地图' : '选择目的地'}</span>
-        <div class="map-tabs">
-          <button class="map-tab ${activeRegion === 'archipelago' ? 'active' : ''}" data-reg="archipelago">群岛</button>
-          <button class="map-tab ${activeRegion === 'mainland' ? 'active' : ''}" data-reg="mainland">大陆</button>
+      <div class="modal-header blue" style="gap:10px;flex-wrap:nowrap;">
+        <span style="white-space:nowrap;">🗺 ${readOnly ? '航线地图' : '选择目的地'}</span>
+        <div class="map-tabs" style="display:flex;gap:6px;flex-shrink:0;">
+          ${REGIONS.map(r => `<button class="map-tab ${activeRegion === r.id ? 'active' : ''}" data-reg="${r.id}" style="white-space:nowrap;">${r.icon} ${r.name}</button>`).join('')}
         </div>
-        <div style="display:flex;align-items:center;gap:12px;">
-          <span style="font-size:13px;font-weight:700;color:#dbeafe;">${model.name} ${plane.tail} · 出发地 ${origin.name}</span>
-          <button class="btn-pill btn-slate-pill" id="btn-map-close" type="button">关闭</button>
+        <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+          <span style="font-size:12.5px;font-weight:700;color:#dbeafe;white-space:nowrap;">${model.name} ${plane.tail} · ${origin.name}</span>
+          <button class="btn-pill btn-slate-pill" id="btn-map-close" type="button" style="white-space:nowrap;">关闭</button>
         </div>
       </div>
-      <div class="modal-body">
+      <div class="modal-body" style="padding:12px 16px;">
+        <div style="display:flex;align-items:center;gap:6px;margin-bottom:10px;flex-wrap:wrap;">
+          <span style="font-size:12px;font-weight:800;color:#475569;margin-right:4px;">地形筛选:</span>
+          ${filterBtns.map(f => `
+            <button type="button" data-biome-filter="${f.id}" style="border:none;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;cursor:pointer;background:${biomeFilter === f.id ? '#1d4ed8' : '#e2e8f0'};color:${biomeFilter === f.id ? '#fff' : '#334155'};">${f.label}</button>
+          `).join('')}
+        </div>
         <div class="map-layout">
           <div class="map-svg-box">
             ${mapSvg}
             <div class="map-legend">
-              <span>🟡 你的基地</span>
-              <span>🔵 机场城市</span>
+              <span>🟡 基地枢纽</span>
+              <span>🔵 可飞机场</span>
+              <span>⭕ 灰色虚线: 飞机最大航程 (${model.rangeKm}km)</span>
               <span>🕒 金色加急任务</span>
-              <span>✈ 你的飞机</span>
+              <span>✈ 机队停场</span>
             </div>
           </div>
           <div class="map-side-panel">
@@ -213,19 +249,23 @@ export function openDestinationMapModal({ state, plane, readOnly = false, onSele
               pickedCity
                 ? `
               <div>
-                <h3 style="font-size:22px;font-weight:900;color:#0f172a;">${pickedCity.name}</h3>
-                <p style="font-size:12px;color:#64748b;margin:4px 0 12px;">${pickedCity.desc}</p>
-                <div style="display:flex;flex-direction:column;gap:8px;font-size:14px;font-weight:700;">
-                  <div style="display:flex;justify-content:space-between;"><span>航程距离</span><span>${dist} 公里</span></div>
-                  <div style="display:flex;justify-content:space-between;"><span>预计飞行</span><span>${estMin} 分钟</span></div>
-                  <div style="display:flex;justify-content:space-between;"><span>地貌气候</span><span>${pickedCity.biome}</span></div>
-                  <div style="display:flex;justify-content:space-between;"><span>参考票价</span><span>${formatMoney(Math.round(model.baseTicketPrice * (0.7 + dist / 800)))}</span></div>
-                  ${
-                    mission
-                      ? `<div style="background:#fef3c7;color:#b45309;padding:8px;border-radius:8px;font-size:12px;">🕒 ${mission.title}<br/>额外奖励: +${formatMoney(mission.bonus)}</div>`
-                      : ''
-                  }
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <h3 style="font-size:21px;font-weight:900;color:#0f172a;margin:0;">${pickedCity.name}</h3>
+                  <span style="font-size:11.5px;font-weight:800;padding:3px 9px;border-radius:999px;background:${biomeStyle.bg};color:${biomeStyle.color};">${biomeStyle.icon} ${pickedCity.biome}</span>
                 </div>
+                <p style="font-size:12px;color:#64748b;margin:6px 0 12px;line-height:1.45;">${pickedCity.desc}</p>
+                <div style="display:flex;flex-direction:column;gap:7px;font-size:13.5px;font-weight:700;background:#f8fafc;padding:10px 12px;border-radius:10px;border:1px solid #e2e8f0;">
+                  <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">航程距离</span><span>${dist} 公里</span></div>
+                  <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">预计飞行</span><span>${estMin} 分钟</span></div>
+                  <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">机场海拔</span><span style="color:#0369a1;">${pickedCity.elevationFt} 英尺 ${elevDiff !== 0 ? `(${elevDiff > 0 ? `+${elevDiff}` : elevDiff} ft)` : ''}</span></div>
+                  <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">起降跑道</span><span>10 公里 (${pickedCity.biome}机场)</span></div>
+                  <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">参考票价</span><span style="color:#15803d;">${formatMoney(Math.round(model.baseTicketPrice * (0.7 + dist / 800)))}</span></div>
+                </div>
+                ${
+                  mission
+                    ? `<div style="margin-top:10px;background:#fef3c7;color:#b45309;padding:8px 10px;border-radius:8px;font-size:12px;font-weight:800;">🕒 ${mission.title} · 奖励 +${formatMoney(mission.bonus)}</div>`
+                    : ''
+                }
               </div>
               <div style="display:flex;flex-direction:column;gap:8px;">
                 ${
@@ -234,18 +274,18 @@ export function openDestinationMapModal({ state, plane, readOnly = false, onSele
                     : inRange
                     ? `<button class="btn-action btn-green" id="btn-fly-here" type="button">✈ 飞往此地</button>`
                     : `<button class="btn-action btn-gray" disabled type="button">${
-                        pickedCity.id === origin.id ? '当前所在机场' : `超出航程 (最大 ${model.rangeKm}km)`
+                        pickedCity.id === origin.id ? '当前所在机场' : `超出航程 (需 ${dist}km / 最大 ${model.rangeKm}km)`
                       }</button>`
                 }
               </div>
             `
                 : `
               <div style="margin:auto;text-align:center;color:#64748b;">
-                <div style="font-size:42px;margin-bottom:8px;">📍</div>
-                <div style="font-size:16px;font-weight:800;color:#1e293b;">点击一座城市</div>
-                <div style="font-size:12px;margin-top:4px;">或金色任务图标查看航线</div>
+                <div style="font-size:40px;margin-bottom:8px;">🧭</div>
+                <div style="font-size:15px;font-weight:800;color:#1e293b;">点击地图机场节点</div>
+                <div style="font-size:12px;margin-top:4px;line-height:1.5;">不同大区与地形拥有独特海拔高度、跑道建筑与沿途昼夜气候</div>
               </div>
-              <button class="btn-action btn-gold" id="btn-refresh-missions" type="button">🔄 刷新任务</button>
+              <button class="btn-action btn-gold" id="btn-refresh-missions" type="button">🔄 刷新加急任务</button>
             `
             }
           </div>
@@ -257,7 +297,14 @@ export function openDestinationMapModal({ state, plane, readOnly = false, onSele
     container.querySelectorAll('.map-tab').forEach(tab => {
       tab.onclick = () => {
         activeRegion = tab.dataset.reg;
+        biomeFilter = 'all';
         pickedCityId = null;
+        render();
+      };
+    });
+    container.querySelectorAll('[data-biome-filter]').forEach(btn => {
+      btn.onclick = () => {
+        biomeFilter = btn.dataset.biomeFilter;
         render();
       };
     });
@@ -288,64 +335,160 @@ export function openDestinationMapModal({ state, plane, readOnly = false, onSele
   render();
 }
 
-function buildMapSVG({ region, cities, origin, planeModel, fleet, missionCityIds, pickedCityId, hubId }) {
-  const isArch = region === 'archipelago';
-  const landPath = isArch
-    ? `<path d="M58 265 Q70 120 205 95 Q340 72 455 110 Q525 140 500 220 Q610 215 635 280 Q615 360 475 375 Q310 385 165 340 Q85 320 58 265 Z" fill="#82c96e" stroke="#5aa147" stroke-width="4"/>
-       <path d="M540 122 Q580 75 645 96 Q670 135 620 165 Q560 170 540 122 Z" fill="#82c96e" stroke="#5aa147" stroke-width="3"/>
-       <path d="M390 365 Q485 315 565 340 Q535 385 430 382 Z" fill="#e6c48a"/>
-       <polygon points="240,210 268,165 296,210" fill="#8c7a6b"/>
-       <polygon points="282,212 312,160 342,212" fill="#7a6859"/>
-       <polygon points="326,212 355,168 384,212" fill="#8c7a6b"/>`
-    : `<path d="M50 180 Q95 75 260 65 Q450 55 645 95 Q675 235 615 350 Q420 390 190 365 Q65 325 50 180 Z" fill="#7ec276" stroke="#53944b" stroke-width="4"/>
-       <path d="M270 72 Q390 65 460 140 Q360 165 280 145 Z" fill="#eef6fb"/>
-       <polygon points="335,130 365,82 395,130" fill="#cbd5e1"/>
-       <polygon points="380,132 410,88 440,132" fill="#94a3b8"/>`;
+function buildMapSVG({ region, cities, dimmedIds, origin, planeModel, fleet, missionCityIds, pickedCityId, hubId }) {
+  const defs = `
+    <defs>
+      <linearGradient id="oceanGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="${region === 'highland' ? '#1e4e79' : '#1d75b8'}"/>
+        <stop offset="55%" stop-color="${region === 'highland' ? '#2c699a' : '#2f96d6'}"/>
+        <stop offset="100%" stop-color="${region === 'highland' ? '#1b4965' : '#1b72a8'}"/>
+      </linearGradient>
+      <linearGradient id="landArch" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#8cd674"/><stop offset="100%" stop-color="#5da84e"/>
+      </linearGradient>
+      <linearGradient id="landMain" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#84c96d"/><stop offset="60%" stop-color="#6eb55f"/><stop offset="100%" stop-color="#5a9c50"/>
+      </linearGradient>
+      <linearGradient id="landHigh" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#dbeafe"/><stop offset="45%" stop-color="#93b4c8"/><stop offset="100%" stop-color="#64887c"/>
+      </linearGradient>
+      <filter id="landShadow" x="-10%" y="-10%" width="120%" height="120%">
+        <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#082f49" flood-opacity="0.35"/>
+      </filter>
+    </defs>
+  `;
 
-  // Route lines from origin to reachable cities
+  // Subtle nautical coordinate grid
+  let grid = '<g stroke="rgba(255,255,255,0.10)" stroke-width="1">';
+  for (let gx = 70; gx < 700; gx += 70) grid += `<line x1="${gx}" y1="0" x2="${gx}" y2="410"/>`;
+  for (let gy = 68; gy < 410; gy += 68) grid += `<line x1="0" y1="${gy}" x2="700" y2="${gy}"/>`;
+  grid += '</g>';
+
+  let terrainArtwork = '';
+  if (region === 'archipelago') {
+    terrainArtwork = `
+      <!-- Shallow turquoise coral reefs -->
+      <path d="M52 268 Q65 112 208 86 Q345 64 468 102 Q535 142 505 215 Q628 212 648 286 Q622 368 475 384 Q305 394 155 344 Q72 322 52 268 Z" fill="rgba(103,232,249,0.28)"/>
+      <path d="M438 92 Q545 55 654 88 Q682 142 618 175 Q525 182 438 92 Z" fill="rgba(103,232,249,0.28)"/>
+      <!-- Main Archipelago Landmass -->
+      <path filter="url(#landShadow)" d="M62 266 Q76 122 208 98 Q340 76 452 114 Q518 148 492 218 Q615 218 638 282 Q615 358 474 374 Q312 384 166 338 Q84 316 62 266 Z" fill="url(#landArch)" stroke="#ecfccb" stroke-opacity="0.45" stroke-width="3"/>
+      <!-- Reef & Breeze Outer Islands -->
+      <path filter="url(#landShadow)" d="M452 104 Q492 78 525 102 Q514 134 468 130 Z" fill="url(#landArch)" stroke="#ecfccb" stroke-opacity="0.4" stroke-width="2"/>
+      <path filter="url(#landShadow)" d="M555 112 Q595 76 645 96 Q666 136 616 164 Q562 162 555 112 Z" fill="url(#landArch)" stroke="#ecfccb" stroke-opacity="0.4" stroke-width="2"/>
+      <!-- Sandy southern desert cape -->
+      <path d="M392 362 Q480 314 562 338 Q536 378 430 378 Z" fill="#eab676"/>
+      <path d="M420 356 Q465 342 515 358" fill="none" stroke="#c28b4e" stroke-width="2"/>
+      <!-- Central Forested Hills & Volcanic Ridge -->
+      <path d="M210 295 Q290 250 385 280 Q410 315 320 330 Q240 330 210 295 Z" fill="#4d9b42" opacity="0.55"/>
+      <polygon points="485,222 514,172 544,222" fill="#7c2d12"/>
+      <polygon points="514,172 528,195 502,195" fill="#ea580c" opacity="0.85"/>
+      <polygon points="240,214 268,168 296,214" fill="#6b7280"/>
+      <polygon points="282,216 312,158 344,216" fill="#57534e"/>
+      <polygon points="326,215 356,170 386,215" fill="#78716c"/>
+      <!-- Winding River -->
+      <path d="M295 215 Q325 255 270 298 Q230 318 168 320" fill="none" stroke="#38bdf8" stroke-width="3" opacity="0.75"/>
+    `;
+  } else if (region === 'mainland') {
+    terrainArtwork = `
+      <!-- Coastal Shelf -->
+      <path d="M42 182 Q92 68 265 56 Q465 46 655 92 Q688 238 622 358 Q420 398 182 372 Q54 330 42 182 Z" fill="rgba(125,211,252,0.22)"/>
+      <!-- Continental Mass -->
+      <path filter="url(#landShadow)" d="M52 182 Q100 76 264 66 Q458 56 646 98 Q676 236 614 350 Q420 388 188 364 Q64 322 52 182 Z" fill="url(#landMain)" stroke="#dcfce7" stroke-opacity="0.4" stroke-width="3"/>
+      <!-- Northern Alpine Snow Belt -->
+      <path d="M278 72 Q445 60 638 104 Q648 168 555 178 Q420 175 295 148 Z" fill="#eef6fc" opacity="0.9"/>
+      <polygon points="338,132 372,76 406,132" fill="#cbd5e1"/><polygon points="372,76 389,104 358,104" fill="#fff"/>
+      <polygon points="392,135 426,82 460,135" fill="#94a3b8"/><polygon points="426,82 442,106 410,106" fill="#fff"/>
+      <polygon points="574,142 608,88 642,142" fill="#cbd5e1"/><polygon points="608,88 624,114 592,114" fill="#fff"/>
+      <!-- Red Canyon & Arid Dunes -->
+      <path d="M168 128 Q232 108 282 146 Q262 194 185 186 Z" fill="#c2633f" opacity="0.82"/>
+      <path d="M430 320 Q525 275 612 315 Q585 368 455 368 Z" fill="#e9bd78"/>
+      <!-- Emerald Lake & River -->
+      <ellipse cx="255" cy="318" rx="34" ry="18" fill="#0ea5e9" opacity="0.72"/>
+      <path d="M350 138 Q330 225 268 308" fill="none" stroke="#38bdf8" stroke-width="3.2" opacity="0.7"/>
+    `;
+  } else {
+    terrainArtwork = `
+      <!-- Northern Icy Fjords & Highland Plateau -->
+      <path filter="url(#landShadow)" d="M62 162 Q125 68 295 58 Q485 52 642 96 Q664 218 618 344 Q455 384 228 358 Q105 326 62 162 Z" fill="url(#landHigh)" stroke="#f1f5f9" stroke-opacity="0.55" stroke-width="3"/>
+      <!-- Deep Fjord Water Inlets -->
+      <path d="M68 190 Q126 178 158 198 Q128 214 72 212 Z" fill="#1e4e79"/>
+      <!-- Glacier Snow Massif -->
+      <path d="M235 84 Q425 58 632 108 Q640 222 525 234 Q365 236 250 165 Z" fill="#f8fafc" opacity="0.92"/>
+      <polygon points="285,148 318,88 352,148" fill="#94a3b8"/><polygon points="318,88 334,118 302,118" fill="#fff"/>
+      <polygon points="418,202 456,132 494,202" fill="#cbd5e1"/><polygon points="456,132 475,165 438,165" fill="#fff"/>
+      <polygon points="566,158 606,86 646,158" fill="#94a3b8"/><polygon points="606,86 626,120 586,120" fill="#fff"/>
+      <!-- High-Altitude Gobi Basin -->
+      <path d="M405 316 Q495 276 588 312 Q565 362 425 362 Z" fill="#d4a373"/>
+      <!-- Aurora Shimmer Banner -->
+      <path d="M210 62 Q320 34 420 58" fill="none" stroke="#34d399" stroke-width="5" opacity="0.45" stroke-linecap="round"/>
+      <path d="M235 72 Q335 46 430 68" fill="none" stroke="#a78bfa" stroke-width="3.5" opacity="0.4" stroke-linecap="round"/>
+    `;
+  }
+
+  // Range ring around origin if inside current map view
+  const rangePx = planeModel.rangeKm / 1.118;
+  const rangeCircle = origin.region === region
+    ? `<circle cx="${origin.x}" cy="${origin.y}" r="${rangePx}" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.62)" stroke-width="1.6" stroke-dasharray="7 5"/>`
+    : '';
+
+  // Curved great-circle arcs from origin to cities in view
   const routes = cities
-    .filter(c => c.id !== origin.id && origin.region === region)
+    .filter(c => c.id !== origin.id && origin.region === region && !dimmedIds.has(c.id))
     .map(c => {
       const dist = getRouteDistanceKm(origin.id, c.id);
       const ok = dist <= planeModel.rangeKm;
-      return `<line x1="${origin.x}" y1="${origin.y}" x2="${c.x}" y2="${c.y}" stroke="${ok ? 'rgba(255,255,255,0.65)' : 'rgba(239,68,68,0.35)'}" stroke-width="2" stroke-dasharray="6 5"/>`;
+      const mx = (origin.x + c.x) * 0.5;
+      const my = (origin.y + c.y) * 0.5 - Math.min(48, Math.hypot(c.x - origin.x, c.y - origin.y) * 0.16);
+      const isSelected = c.id === pickedCityId;
+      return `<path d="M${origin.x} ${origin.y} Q${mx} ${my} ${c.x} ${c.y}" fill="none" stroke="${
+        isSelected ? '#fde047' : ok ? 'rgba(255,255,255,0.72)' : 'rgba(239,68,68,0.34)'
+      }" stroke-width="${isSelected ? 2.8 : 1.7}" stroke-dasharray="${isSelected ? 'none' : '5 4'}"/>`;
     })
     .join('');
 
   const nodes = cities
     .map(c => {
+      const dimmed = dimmedIds.has(c.id);
       const isHub = c.id === hubId;
+      const isOrigin = c.id === origin.id;
       const isSelected = c.id === pickedCityId;
       const hasMission = missionCityIds.has(c.id);
       const planesHere = fleet.filter(p => p.locationId === c.id).length;
-      const fill = isHub ? '#f5b922' : '#1d4ed8';
+      const b = BIOME_BADGE[c.biome] || BIOME_BADGE['海岸'];
+      const fill = isHub ? '#f59e0b' : b.color;
       return `
-        <g data-city-id="${c.id}" style="cursor:pointer;">
-          ${isSelected ? `<circle cx="${c.x}" cy="${c.y}" r="22" fill="none" stroke="#ffffff" stroke-width="3"/>` : ''}
-          <circle cx="${c.x}" cy="${c.y}" r="14" fill="${fill}" stroke="#ffffff" stroke-width="2.5"/>
-          <text x="${c.x}" y="${c.y + 4}" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">✈</text>
-          ${hasMission ? `<circle cx="${c.x + 13}" cy="${c.y - 13}" r="8" fill="#fbbf24" stroke="#fff" stroke-width="1.5"/><text x="${c.x + 13}" y="${c.y - 9.5}" text-anchor="middle" fill="#78350f" font-size="9" font-weight="bold">🕒</text>` : ''}
-          ${planesHere > 0 ? `<circle cx="${c.x - 13}" cy="${c.y - 12}" r="8" fill="#ef4444"/><text x="${c.x - 13}" y="${c.y - 8.5}" text-anchor="middle" fill="#fff" font-size="9" font-weight="bold">${planesHere}</text>` : ''}
-          <rect x="${c.x - 28}" y="${c.y + 17}" width="56" height="17" rx="5" fill="rgba(15,23,42,0.78)"/>
-          <text x="${c.x}" y="${c.y + 29}" text-anchor="middle" fill="#fff" font-size="10.5" font-weight="bold">${c.name}</text>
+        <g data-city-id="${c.id}" style="cursor:pointer;opacity:${dimmed ? 0.24 : 1};">
+          ${isSelected ? `<circle cx="${c.x}" cy="${c.y}" r="21" fill="none" stroke="#fde047" stroke-width="3"/>` : ''}
+          ${isOrigin ? `<circle cx="${c.x}" cy="${c.y}" r="18" fill="none" stroke="#ffffff" stroke-width="2" stroke-dasharray="3 2"/>` : ''}
+          <circle cx="${c.x}" cy="${c.y}" r="13" fill="${fill}" stroke="#ffffff" stroke-width="2.2"/>
+          <text x="${c.x}" y="${c.y + 4}" text-anchor="middle" fill="#fff" font-size="11">${b.icon}</text>
+          ${hasMission ? `<circle cx="${c.x + 12}" cy="${c.y - 12}" r="7.5" fill="#fbbf24" stroke="#fff" stroke-width="1.4"/><text x="${c.x + 12}" y="${c.y - 8.5}" text-anchor="middle" fill="#78350f" font-size="8.5" font-weight="bold">🕒</text>` : ''}
+          ${planesHere > 0 ? `<circle cx="${c.x - 12}" cy="${c.y - 11}" r="7.5" fill="#ef4444" stroke="#fff" stroke-width="1.2"/><text x="${c.x - 12}" y="${c.y - 8}" text-anchor="middle" fill="#fff" font-size="8.5" font-weight="bold">${planesHere}</text>` : ''}
+          <rect x="${c.x - 32}" y="${c.y + 15}" width="64" height="16" rx="5" fill="rgba(15,23,42,0.82)"/>
+          <text x="${c.x}" y="${c.y + 26}" text-anchor="middle" fill="#fff" font-size="10" font-weight="bold">${c.name}</text>
         </g>
       `;
     })
     .join('');
 
   return `
-    <svg viewBox="0 0 700 410" width="100%" height="100%" style="display:block;background:#59aee8;">
-      ${landPath}
+    <svg viewBox="0 0 700 410" width="100%" height="100%" style="display:block;background:#1e6ea6;">
+      ${defs}
+      <rect width="700" height="410" fill="url(#oceanGrad)"/>
+      ${grid}
+      ${terrainArtwork}
+      ${rangeCircle}
       ${routes}
       ${nodes}
-      <g transform="translate(650,340)">
-        <circle r="16" fill="rgba(15,23,42,0.5)"/>
-        <text y="-20" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">N</text>
-        <polygon points="0,-12 4,0 0,-3 -4,0" fill="#ef4444"/>
-        <polygon points="0,12 4,0 0,3 -4,0" fill="#fff"/>
+      <g transform="translate(652,350)">
+        <circle r="15" fill="rgba(15,23,42,0.58)"/>
+        <text y="-19" text-anchor="middle" fill="#fff" font-size="10.5" font-weight="bold">N</text>
+        <polygon points="0,-11 3.8,0 0,-2.8 -3.8,0" fill="#ef4444"/>
+        <polygon points="0,11 3.8,0 0,2.8 -3.8,0" fill="#fff"/>
       </g>
-      <text x="580" y="380" fill="#0f172a" font-size="11" font-weight="bold">100 公里</text>
-      <line x1="570" y1="386" x2="640" y2="386" stroke="#0f172a" stroke-width="3"/>
+      <rect x="558" y="370" width="90" height="22" rx="6" fill="rgba(15,23,42,0.65)"/>
+      <text x="603" y="384" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="bold">100 公里</text>
+      <line x1="570" y1="388" x2="636" y2="388" stroke="#38bdf8" stroke-width="2.5"/>
     </svg>
   `;
 }
@@ -519,7 +662,7 @@ export function openHubsModal(state, onSelectHub) {
     return `
       <div class="catalog-card">
         <div>
-          <h4>${city.name} <small style="color:#64748b;">(${city.region === 'archipelago' ? '群岛' : '大陆'} · ${city.biome})</small></h4>
+          <h4>${city.name} <small style="color:#64748b;">(${(REGIONS.find(r => r.id === city.region) || { name: '大陆' }).name} · ${city.biome} · ${city.elevationFt || 0}ft)</small></h4>
           <p class="catalog-meta" style="margin-top:6px;">${city.desc}</p>
         </div>
         <button class="btn-action ${isCurrent ? 'btn-gold' : unlocked ? 'btn-green' : afford ? 'btn-green' : 'btn-gray'}" data-hub="${city.id}" ${isCurrent || (!unlocked && !afford) ? 'disabled' : ''} type="button">
@@ -669,12 +812,13 @@ export function openGameMenuModal({ inFlight = false, onOpenSettings, onResume, 
 
 export function openSettingsModal(settings, onSave, onClose) {
   const themes = [
-    { id: 'auto', icon: '🌐', name: '自动匹配', desc: '根据航线城市地貌与昼夜自动切换' },
+    { id: 'auto', icon: '🌐', name: '全程动态匹配', desc: '随沿途地形海拔、天气与黎明/白天/黄昏/夜晚动态渐变' },
+    { id: 'dawn', icon: '🌅', name: '晨曦黎明', desc: '玫瑰金色朝霞、薄雾山谷与微光跑道' },
     { id: 'coast', icon: '🌴', name: '阳光海岛', desc: '碧蓝晴空、热带棕榈与暖阳海岸' },
     { id: 'sunset', icon: '🌇', name: '金色日落', desc: '暮色晚霞、金色余晖与剪影天际线' },
     { id: 'night', icon: '🌃', name: '璀璨夜景', desc: '满天繁星、弯月、亮灯城市与跑道夜灯' },
     { id: 'snow', icon: '🏔', name: '雪域高原', desc: '雪顶山峰、雾凇松林与飘雪气候' },
-    { id: 'desert', icon: '🏜', name: '黄金大漠', desc: '金色沙丘、暖色荒漠与绿洲棕榈' }
+    { id: 'desert', icon: '🏜', name: '黄金大漠', desc: '金色沙丘、丹霞岩壁与绿洲棕榈' }
   ];
 
   function render() {

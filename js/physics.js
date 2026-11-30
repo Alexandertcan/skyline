@@ -1,6 +1,68 @@
 // 2D Flight Simulation Physics, Events, Weather, and Settlement Logic
 
-import { sound } from './audio.js?v=20261130e';
+import { sound } from './audio.js?v=20261130f';
+
+const TOD_CYCLE = ['dawn', 'day', 'dusk', 'night'];
+
+function buildRouteProfile(origin, dest, distKm, flightConfig, randomWeather) {
+  const originElev = origin.elevationFt || 0;
+  const destElev = dest.elevationFt || 0;
+
+  // Dynamic sky / time-of-day progression across flight (1 shift on short routes, 2 on longer routes)
+  const startTod = TOD_CYCLE.includes(flightConfig.timeOfDay) ? flightConfig.timeOfDay : 'day';
+  const startIdx = TOD_CYCLE.indexOf(startTod);
+  const phaseCount = distKm > 360 ? 3 : 2;
+  const timePhases = Array.from({ length: phaseCount }, (_, i) => TOD_CYCLE[(startIdx + i) % TOD_CYCLE.length]);
+
+  // Multi-biome & varying terrain elevation profile along the flight
+  const crossWater =
+    origin.region !== dest.region ||
+    origin.biome === '岛屿' ||
+    dest.biome === '岛屿' ||
+    (origin.biome === '海岸' && dest.biome === '海岸');
+
+  const midBiomePool = ['森林', '峡谷', '沙漠', '雪山', '都市'];
+  if (crossWater) midBiomePool.unshift('海洋');
+  const hash = (origin.name.charCodeAt(0) + dest.name.charCodeAt(0) + distKm) % midBiomePool.length;
+  const midBiome1 = crossWater ? '海洋' : midBiomePool[hash];
+  const midBiome2 =
+    origin.region === 'highland' || dest.region === 'highland' || Math.max(originElev, destElev) >= 1400
+      ? '雪山'
+      : midBiomePool[(hash + 2) % midBiomePool.length];
+
+  const ridgeElev1 = midBiome1 === '海洋' ? 0 : Math.round((originElev + destElev) * 0.45 + 320);
+  const ridgeElev2 =
+    midBiome2 === '海洋'
+      ? 0
+      : midBiome2 === '雪山'
+      ? Math.max(1550, Math.round(Math.max(originElev, destElev) + 260))
+      : midBiome2 === '峡谷'
+      ? Math.max(780, Math.round((originElev + destElev) * 0.55 + 220))
+      : Math.round((originElev + destElev) * 0.5 + 240);
+
+  const terrainSegments = [
+    { pct: 0.0, biome: origin.biome, elevFt: originElev },
+    { pct: 0.28, biome: midBiome1, elevFt: ridgeElev1 },
+    { pct: 0.58, biome: midBiome2, elevFt: ridgeElev2 },
+    { pct: 0.82, biome: dest.biome, elevFt: Math.round((ridgeElev2 + destElev) * 0.42 + destElev * 0.58) },
+    { pct: 1.0, biome: dest.biome, elevFt: destElev }
+  ];
+
+  // Dynamic localized weather intensity fronts along the route
+  const weatherSegments = randomWeather
+    ? [
+        { pct: 0.0, type: flightConfig.startWeather || (Math.random() < 0.7 ? 'clear' : flightConfig.weatherType) },
+        { pct: 0.36, type: Math.random() < 0.52 ? 'rain' : Math.random() < 0.5 ? 'windy' : 'clear' },
+        { pct: 0.65, type: midBiome2 === '雪山' ? 'snow' : Math.random() < 0.45 ? 'storm' : 'clear' },
+        { pct: 1.0, type: flightConfig.weatherType || 'clear' }
+      ]
+    : [
+        { pct: 0.0, type: 'clear' },
+        { pct: 1.0, type: 'clear' }
+      ];
+
+  return { timePhases, terrainSegments, weatherSegments };
+}
 
 export function createFlightSession({ plane, model, origin, dest, flightConfig, hiredCrew, mission, settings }) {
   const distKm = flightConfig.distanceKm;
@@ -12,6 +74,9 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
   const hasAutopilot = plane.upgrades.includes('autopilot');
   const randomWeather = settings ? settings.randomWeather !== false : true;
   const randomChallenges = settings ? settings.randomChallenges !== false : true;
+  const originElev = origin.elevationFt || 0;
+  const destElev = dest.elevationFt || 0;
+  const routeProfile = buildRouteProfile(origin, dest, distKm, flightConfig, randomWeather);
 
   // Generate weather cells along the route only if randomWeather is enabled
   const storms = [];
@@ -65,7 +130,9 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
     // Aircraft kinematics
     xWorldPx: 0,
     airspeed: 0,       // knots
-    altitude: 0,       // feet
+    altitude: originElev, // feet ASL (matches departure airport elevation)
+    groundElevFt: originElev,
+    aglFt: 0,
     vspeed: 0,         // ft/min
     pitch: 0,          // degrees (+ up, - down)
     pitchInput: 0,     // -1, 0, +1
@@ -88,19 +155,22 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
     brakesOn: true,
     lightsOn: false,
     autopilotOn: false,
-    autopilotTargetAlt: 5000,
+    autopilotTargetAlt: Math.max(4800, Math.max(originElev, destElev) + 2800),
     mealState: 'idle', // 'idle' | 'serving' | 'done'
     mealTimer: 0,
 
-    // Environment & Settings
+    // Environment & Dynamic Route Progression
     themeSetting: (settings && settings.theme) || 'auto',
     randomWeather,
     randomChallenges,
+    routeProfile,
     weatherType: flightConfig.weatherType || 'clear', // 'clear' | 'rain' | 'storm' | 'snow' | 'windy'
-    timeOfDay: flightConfig.timeOfDay, // 'day' | 'dusk' | 'night'
+    timeOfDay: routeProfile.timePhases[0], // current active sky phase ('dawn'|'day'|'dusk'|'night')
     windKt: flightConfig.windKt,       // + tailwind, - headwind
     wetRunway: flightConfig.wetRunway,
     snowing: flightConfig.weatherType === 'snow',
+    rainLevel: 0,
+    snowLevel: 0,
     storms,
     inTurbulence: false,
     inStorm: false,
@@ -184,6 +254,102 @@ export function getRemainingKm(sim) {
   return Math.max(0, getSignedRemainingKm(sim));
 }
 
+function smoothStep(t) {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * (3 - 2 * x);
+}
+
+export function getRouteEnvironment(sim) {
+  const prof = sim.routeProfile;
+  if (!prof) {
+    return {
+      groundElevFt: 0,
+      biomeA: sim.origin.biome,
+      biomeB: sim.dest.biome,
+      biomeBlend: 0,
+      todA: sim.timeOfDay || 'day',
+      todB: sim.timeOfDay || 'day',
+      todBlend: 0,
+      currentTimeOfDay: sim.timeOfDay || 'day',
+      rainLevel: sim.wetRunway ? 1 : 0,
+      snowLevel: sim.snowing ? 1 : 0,
+      stormLevel: sim.inStorm ? 1 : 0
+    };
+  }
+
+  const dist = Math.max(1, sim.totalDistKm);
+  const progress = Math.max(0, Math.min(1, sim.traveledKm / dist));
+
+  // Time of day smooth transition along flight progress
+  const phases = prof.timePhases;
+  const skyPos = progress * Math.max(0, phases.length - 1);
+  const skyIdx = Math.min(phases.length - 1, Math.floor(skyPos));
+  const nextSkyIdx = Math.min(phases.length - 1, skyIdx + 1);
+  const todBlend = smoothStep(skyPos - skyIdx);
+  const todA = phases[skyIdx];
+  const todB = phases[nextSkyIdx];
+  const currentTimeOfDay = todBlend >= 0.5 ? todB : todA;
+
+  // Terrain biome & ground elevation smooth interpolation
+  const segs = prof.terrainSegments;
+  let segIdx = 0;
+  for (let i = 0; i < segs.length - 1; i++) {
+    if (progress >= segs[i].pct && progress <= segs[i + 1].pct) {
+      segIdx = i;
+      break;
+    }
+  }
+  const sA = segs[segIdx];
+  const sB = segs[Math.min(segs.length - 1, segIdx + 1)];
+  const span = Math.max(0.0001, sB.pct - sA.pct);
+  const localT = smoothStep((progress - sA.pct) / span);
+  let groundElevFt = sA.elevFt + (sB.elevFt - sA.elevFt) * localT;
+
+  // Lock level airport plateau for the 10 km departure & arrival runways
+  const signedRem = getSignedRemainingKm(sim);
+  if (sim.traveledKm <= 10.5) {
+    groundElevFt = sim.origin.elevationFt || 0;
+  } else if (signedRem <= 10.5 && signedRem >= -4) {
+    groundElevFt = (sim.headingReversed ? sim.origin.elevationFt : sim.dest.elevationFt) || 0;
+  }
+
+  // Localized weather intensity along flight progress
+  const wSegs = prof.weatherSegments || [];
+  let rainLevel = 0;
+  let snowLevel = 0;
+  let stormLevel = 0;
+  if (wSegs.length >= 2) {
+    let wi = 0;
+    for (let i = 0; i < wSegs.length - 1; i++) {
+      if (progress >= wSegs[i].pct && progress <= wSegs[i + 1].pct) {
+        wi = i;
+        break;
+      }
+    }
+    const wA = wSegs[wi];
+    const wB = wSegs[Math.min(wSegs.length - 1, wi + 1)];
+    const wt = smoothStep((progress - wA.pct) / Math.max(0.0001, wB.pct - wA.pct));
+    const val = (t, target) => (t === target ? 1 : 0);
+    rainLevel = val(wA.type, 'rain') * (1 - wt) + val(wB.type, 'rain') * wt;
+    snowLevel = val(wA.type, 'snow') * (1 - wt) + val(wB.type, 'snow') * wt;
+    stormLevel = val(wA.type, 'storm') * (1 - wt) + val(wB.type, 'storm') * wt;
+  }
+
+  return {
+    groundElevFt: Math.round(groundElevFt),
+    biomeA: sA.biome,
+    biomeB: sB.biome,
+    biomeBlend: localT,
+    todA,
+    todB,
+    todBlend,
+    currentTimeOfDay,
+    rainLevel,
+    snowLevel,
+    stormLevel
+  };
+}
+
 export function stepFlight(sim, rawDt) {
   if (sim.paused) return;
 
@@ -248,20 +414,30 @@ export function stepFlight(sim, rawDt) {
   }
 
   // Audio ambience & engine update once per rendered frame
+  const envNow = getRouteEnvironment(sim);
+  const signedRem = getSignedRemainingKm(sim);
   sound.updateFlightAmbience({
     thrustPct: sim.thrust,
     airspeedKt: sim.airspeed,
     spoilersPct: sim.spoilers,
     inTurbulence: sim.inTurbulence,
-    inStorm: sim.inStorm,
-    raining: sim.wetRunway && getRemainingKm(sim) < 38,
-    onGround: sim.altitude <= 0.5
+    inStorm: sim.inStorm || envNow.stormLevel > 0.45,
+    raining: envNow.rainLevel > 0.25 || (sim.wetRunway && signedRem > -8 && signedRem < 38),
+    onGround: (sim.aglFt ?? 0) <= 0.5
   });
 }
 
 function stepFlightSub(sim, dt, rawDt) {
   // Active flight phase
   sim.flightTimeSec += dt;
+  const env = getRouteEnvironment(sim);
+  sim.groundElevFt = env.groundElevFt;
+  sim.timeOfDay = env.currentTimeOfDay;
+  sim.rainLevel = env.rainLevel;
+  sim.snowLevel = env.snowLevel;
+  sim.snowing = sim.weatherType === 'snow' || env.snowLevel > 0.3;
+  const aglFt = Math.max(0, sim.altitude - env.groundElevFt);
+  sim.aglFt = aglFt;
   const model = sim.model;
 
   // Gear animation
@@ -397,7 +573,7 @@ function stepFlightSub(sim, dt, rawDt) {
   }
 
   // Pitch control & autopilot
-  if (sim.altitude <= 0.15) {
+  if (aglFt <= 0.15) {
     // On runway: smooth rotation & nosewheel derotation
     if (sim.pitchInput > 0 && sim.airspeed >= (sim.flapsOn ? 82 : 100)) {
       sim.pitch = Math.min(16, sim.pitch + 15 * dt);
@@ -441,18 +617,18 @@ function stepFlightSub(sim, dt, rawDt) {
   const baseDrag = 0.072 + flapDrag + gearDrag + spoilerDrag;
   const dragDecel = sim.airspeed * baseDrag;
   const pitchGravity = Math.sin((sim.pitch * Math.PI) / 180) * 18;
-  const groundBrakeDecel = sim.altitude <= 0.5 && sim.brakesOn ? (sim.wetRunway ? 18 : 34) : 0;
-  const groundFriction = sim.altitude <= 0.5 ? 2.5 : 0;
+  const groundBrakeDecel = aglFt <= 0.5 && sim.brakesOn ? (sim.wetRunway ? 18 : 34) : 0;
+  const groundFriction = aglFt <= 0.5 ? 2.5 : 0;
 
   const netAccel = thrustAccel - dragDecel - pitchGravity - groundBrakeDecel - groundFriction;
   sim.airspeed = Math.max(0, Math.min(520, sim.airspeed + netAccel * dt));
 
   // Stall & Lift
   const currentStall = sim.flapsOn ? model.flapStallSpeed : model.stallSpeed;
-  const isStalling = sim.altitude > 20 && sim.airspeed < currentStall;
+  const isStalling = aglFt > 20 && sim.airspeed < currentStall;
 
-  if (sim.altitude <= 0.15) {
-    // On ground: continuous liftoff transition without vertical jump
+  if (aglFt <= 0.15) {
+    // On ground: continuous liftoff transition relative to airport elevation
     const rotateSpeed = sim.flapsOn ? 88 : 108;
     if (sim.airspeed >= rotateSpeed && sim.pitch > 1.8) {
       const liftTargetVs = Math.max(
@@ -460,9 +636,9 @@ function stepFlightSub(sim, dt, rawDt) {
         sim.airspeed * Math.sin((sim.pitch * Math.PI) / 180) * 95 * model.climbRateFactor + (sim.flapsOn ? 180 : 0)
       );
       sim.vspeed += (liftTargetVs - sim.vspeed) * Math.min(1, dt * 4.5);
-      sim.altitude += (sim.vspeed / 60) * dt;
+      sim.altitude = Math.max(env.groundElevFt, sim.altitude + (sim.vspeed / 60) * dt);
     } else {
-      sim.altitude = 0;
+      sim.altitude = env.groundElevFt;
       sim.vspeed += (0 - sim.vspeed) * Math.min(1, dt * 10);
     }
   } else {
@@ -491,10 +667,12 @@ function stepFlightSub(sim, dt, rawDt) {
 
     sim.vspeed += (targetVs - sim.vspeed) * Math.min(1, dt * 3.0);
     sim.altitude += (sim.vspeed / 60) * dt;
-    sim.altitude = Math.min(16000, sim.altitude);
+    sim.altitude = Math.min(18000, sim.altitude);
   }
 
-  if (sim.altitude >= 6 && !sim.hasTakenOff) {
+  sim.aglFt = Math.max(0, sim.altitude - env.groundElevFt);
+
+  if (sim.aglFt >= 6 && !sim.hasTakenOff) {
     sim.hasTakenOff = true;
     showRadio(sim, '起飞了!', 2.8);
     sound.playChime();
@@ -502,7 +680,7 @@ function stepFlightSub(sim, dt, rawDt) {
 
   // Overspeed check
   const maxSafe = sim.gearDown || sim.flapsOn ? 235 : model.maxSpeed;
-  if (sim.altitude > 10 && sim.airspeed > maxSafe) {
+  if (sim.aglFt > 10 && sim.airspeed > maxSafe) {
     sim.overspeedWarnCooldown -= rawDt;
     if (sim.overspeedWarnCooldown <= 0) {
       showWarning(sim, sim.gearDown || sim.flapsOn ? '襟翼/起落架超速! 请收起' : '超速!', 1.3);
@@ -528,17 +706,17 @@ function stepFlightSub(sim, dt, rawDt) {
   const signedRemKm = getSignedRemainingKm(sim);
 
   // Contextual Radio & Cabin Logic
-  updateCalloutsAndCabin(sim, dt, rawDt, signedRemKm);
+  updateCalloutsAndCabin(sim, dt, rawDt, signedRemKm, sim.aglFt);
 
-  // Touchdown / Runway checks
-  if (sim.altitude <= 0) {
-    handleGroundContact(sim, signedRemKm);
+  // Touchdown / Terrain & Runway checks
+  if (sim.altitude <= env.groundElevFt) {
+    handleGroundContact(sim, signedRemKm, env.groundElevFt);
   }
 }
 
-function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
+function updateCalloutsAndCabin(sim, dt, rawDt, remKm, aglFt = sim.altitude) {
   // Climb ATC greeting
-  if (sim.hasTakenOff && !sim.atcClimbDone && sim.altitude > 2800) {
+  if (sim.hasTakenOff && !sim.atcClimbDone && aglFt > 2600) {
     sim.atcClimbDone = true;
     showRadio(sim, `塔台 ${sim.origin.name}: 请联系塔台，祝飞行顺利`, 4.2);
   }
@@ -547,7 +725,7 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
   if (
     sim.hasTakenOff &&
     !sim.stretchPrompted &&
-    sim.altitude > 3200 &&
+    aglFt > 2800 &&
     !sim.inTurbulence &&
     sim.seatbeltOn &&
     remKm > 140
@@ -557,8 +735,8 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
   }
 
   // Seatbelt penalty / injury logic
-  if (sim.hasTakenOff && sim.altitude > 10) {
-    if (!sim.seatbeltOn && (sim.inTurbulence || sim.altitude < 1200 || Math.abs(sim.vspeed) > 2200)) {
+  if (sim.hasTakenOff && aglFt > 10) {
+    if (!sim.seatbeltOn && (sim.inTurbulence || aglFt < 1100 || Math.abs(sim.vspeed) > 2200)) {
       sim.unbeltInjuryCooldown -= dt;
       if (sim.unbeltInjuryCooldown <= 0) {
         const newlyInjured = Math.min(sim.passengers - sim.injuredPax, Math.max(1, Math.round(sim.passengers * 0.04)));
@@ -570,7 +748,7 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
         }
         sim.unbeltInjuryCooldown = 8;
       }
-    } else if (sim.seatbeltOn && sim.stretchPrompted && !sim.inTurbulence && remKm > 120 && sim.altitude > 3000) {
+    } else if (sim.seatbeltOn && sim.stretchPrompted && !sim.inTurbulence && remKm > 120 && aglFt > 2800) {
       sim.seatbeltCruisePenaltySec += dt;
       if (sim.seatbeltCruisePenaltySec > 16) {
         sim.satisfaction = Math.max(40, sim.satisfaction - dt * 0.25);
@@ -606,18 +784,18 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
   }
 
   // Landing clearance & wet runway warning
-  if (sim.hasTakenOff && !sim.landingCleared && remKm < 58) {
+  if (sim.hasTakenOff && !sim.landingCleared && remKm < 58 && remKm > -12) {
     sim.landingCleared = true;
     showRadio(sim, `塔台 ${targetCity.name}: 可以着陆`, 4.5);
     sound.playChime();
   }
-  if (sim.landingCleared && sim.wetRunway && !sim.wetWarned && remKm < 42) {
+  if (sim.landingCleared && sim.wetRunway && !sim.wetWarned && remKm < 42 && remKm > -12) {
     sim.wetWarned = true;
     showRadio(sim, `降雨: ${targetCity.name}的跑道会湿滑`, 4.5);
   }
 
   // Copilot approach reminders
-  if (sim.hasTakenOff && remKm < 90 && sim.altitude < 3400) {
+  if (sim.hasTakenOff && remKm < 90 && remKm > -4 && aglFt < 3400) {
     if (!sim.seatbeltOn && !sim.lightsPrompted) {
       showRadio(sim, '副驾驶: 打开安全带指示灯', 3.5);
     }
@@ -631,15 +809,15 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
     }
   }
 
-  // Sink rate & GPWS Terrain Pull Up warnings near ground
-  if (sim.hasTakenOff && sim.altitude > 20 && sim.altitude < 1200 && sim.vspeed < -1450) {
+  // Sink rate & GPWS Terrain Pull Up warnings near ground / mountain ridges (uses AGL)
+  if (sim.hasTakenOff && aglFt > 20 && aglFt < 1200 && sim.vspeed < -1450) {
     sim.terrainWarnCooldown -= rawDt;
     if (sim.terrainWarnCooldown <= 0) {
       showWarning(sim, 'TERRAIN! PULL UP! 立即拉起机头!', 2.2);
       sound.playTerrainPullUp();
       sim.terrainWarnCooldown = 2.6;
     }
-  } else if (sim.hasTakenOff && sim.altitude > 20 && sim.altitude < 2200 && sim.vspeed < -1650) {
+  } else if (sim.hasTakenOff && aglFt > 20 && aglFt < 2200 && sim.vspeed < -1650) {
     sim.sinkWarnCooldown -= rawDt;
     if (sim.sinkWarnCooldown <= 0) {
       showRadio(sim, '副驾驶: 下降太快! 抬高机头!', 2.4);
@@ -648,8 +826,8 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
     }
   }
 
-  // Too Low Gear GPWS alert near destination runway
-  if (sim.hasTakenOff && remKm > -2 && remKm < 16 && sim.altitude > 40 && sim.altitude < 650 && !sim.gearDown && sim.vspeed < -100) {
+  // Too Low Gear GPWS alert near destination runway (uses AGL)
+  if (sim.hasTakenOff && remKm > -2 && remKm < 16 && aglFt > 40 && aglFt < 650 && !sim.gearDown && sim.vspeed < -100) {
     sim.gearWarnCooldown -= rawDt;
     if (sim.gearWarnCooldown <= 0) {
       showWarning(sim, 'TOO LOW GEAR! 请立即放下起落架!', 2.4);
@@ -658,7 +836,7 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
     }
   }
 
-  // Radio Altimeter GPWS Callouts on final approach
+  // Radio Altimeter GPWS Callouts on final approach (AGL)
   if (sim.hasTakenOff && remKm > -2 && remKm < 26 && sim.vspeed < -80) {
     const marks = [
       { alt: 1000, key: 1000 },
@@ -675,22 +853,23 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
       { alt: 5, key: 5 }
     ];
     for (const m of marks) {
-      if (!sim.calloutMarks[m.key] && sim.altitude <= m.alt && sim.altitude > m.alt - 45) {
+      if (!sim.calloutMarks[m.key] && aglFt <= m.alt && aglFt > m.alt - 45) {
         sim.calloutMarks[m.key] = true;
         sound.playAltitudeCallout(m.key);
         break;
       }
     }
-    if (!sim.calloutMarks.retard && sim.altitude <= 25 && sim.thrust > 25) {
+    if (!sim.calloutMarks.retard && aglFt <= 25 && sim.thrust > 25) {
       sim.calloutMarks.retard = true;
       sound.playAltitudeCallout('retard');
     }
   }
 }
 
-function handleGroundContact(sim, remKm) {
+function handleGroundContact(sim, remKm, groundElevFt = 0) {
   const impactVs = Math.round(Math.abs(sim.vspeed));
-  sim.altitude = 0;
+  sim.altitude = groundElevFt;
+  sim.aglFt = 0;
   if (sim.vspeed < 0) sim.vspeed = 0;
 
   // Before takeoff: still on 10 km departure runway [-0.8 .. 9.2 km]
@@ -808,9 +987,11 @@ export function startEngines(sim) {
 export function computeGlideSlopeDots(sim) {
   const remKm = getRemainingKm(sim);
   if (remKm <= 0.1 || remKm > 95) return null;
-  const idealAlt = remKm * 165; // ~3 degree glide path
+  const targetCity = sim.headingReversed ? sim.origin : sim.dest;
+  const targetElev = targetCity.elevationFt || 0;
+  const idealAlt = targetElev + remKm * 165; // ~3 degree glide path to runway elevation
   const diff = sim.altitude - idealAlt;
-  const ratio = diff / Math.max(220, idealAlt * 0.35);
+  const ratio = diff / Math.max(220, (idealAlt - targetElev) * 0.35);
   // Returns count of white dots (0..4): 2 white 2 red = on glidepath
   if (ratio > 0.75) return 4;
   if (ratio > 0.25) return 3;

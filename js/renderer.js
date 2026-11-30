@@ -1,6 +1,6 @@
-// High-DPI Canvas Renderers: 5 Themes, Detailed Aircraft Modeling, HiDPI Cabin, Instruments, Radar, and Workshop
+// High-DPI Canvas Renderers: Dynamic Sky/Terrain/Weather Progression, Biome-Specific Airports, Detailed Aircraft & HiDPI HUD
 
-import { getRemainingKm, getSignedRemainingKm } from './physics.js?v=20261130e';
+import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261130f';
 
 function ensureHiDPI(canvas, logicalW, logicalH) {
   const dpr = Math.max(2, window.devicePixelRatio || 1);
@@ -17,62 +17,154 @@ function ensureHiDPI(canvas, logicalW, logicalH) {
   return ctx;
 }
 
-function resolveTheme(sim, activeCity) {
-  if (sim.themeSetting && sim.themeSetting !== 'auto') return sim.themeSetting;
-  if (sim.timeOfDay === 'night') return 'night';
-  if (sim.timeOfDay === 'dusk') return 'sunset';
-  if (activeCity.biome === '雪山') return 'snow';
-  if (activeCity.biome === '沙漠') return 'desert';
-  return 'coast';
+function lerpNum(a, b, t) {
+  return a + (b - a) * t;
 }
 
-const THEME_PALETTES = {
-  coast: {
+function lerpRgbArr(c1, c2, t) {
+  return [
+    Math.round(lerpNum(c1[0], c2[0], t)),
+    Math.round(lerpNum(c1[1], c2[1], t)),
+    Math.round(lerpNum(c1[2], c2[2], t))
+  ];
+}
+
+function hexToRgb(hex) {
+  const h = hex.replace('#', '');
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+
+function lerpHex(h1, h2, t) {
+  const [r, g, b] = lerpRgbArr(hexToRgb(h1), hexToRgb(h2), t);
+  return `rgb(${r},${g},${b})`;
+}
+
+const SKY_PRESETS = {
+  dawn: {
+    skyTop: [48, 56, 118],
+    skyBot: [251, 182, 134],
+    sunY: 0.56,
+    nightWeight: 0.25,
+    shade: 0.78,
+    cloudTop: [255, 224, 212],
+    cloudBot: [192, 146, 168]
+  },
+  day: {
     skyTop: [24, 114, 206],
     skyBot: [122, 204, 248],
-    farHill: '#6ab88f',
-    nearHill: '#469666',
-    ground: '#c7aa78',
-    cloudTop: 'rgba(255,255,255,0.95)',
-    cloudBot: 'rgba(210,228,245,0.9)'
+    sunY: 0.18,
+    nightWeight: 0.0,
+    shade: 1.0,
+    cloudTop: [255, 255, 255],
+    cloudBot: [210, 228, 245]
+  },
+  dusk: {
+    skyTop: [36, 44, 102],
+    skyBot: [244, 140, 92],
+    sunY: 0.54,
+    nightWeight: 0.35,
+    shade: 0.72,
+    cloudTop: [255, 216, 184],
+    cloudBot: [176, 112, 132]
   },
   sunset: {
     skyTop: [36, 44, 102],
     skyBot: [244, 140, 92],
-    farHill: '#7c5c78',
-    nearHill: '#4c3957',
-    ground: '#8f6c58',
-    cloudTop: 'rgba(255,216,184,0.94)',
-    cloudBot: 'rgba(176,112,132,0.88)'
+    sunY: 0.54,
+    nightWeight: 0.35,
+    shade: 0.72,
+    cloudTop: [255, 216, 184],
+    cloudBot: [176, 112, 132]
   },
   night: {
     skyTop: [6, 14, 34],
     skyBot: [22, 48, 86],
-    farHill: '#172942',
-    nearHill: '#0f1c30',
-    ground: '#222a36',
-    cloudTop: 'rgba(56,78,108,0.78)',
-    cloudBot: 'rgba(24,38,58,0.82)'
-  },
-  snow: {
-    skyTop: [38, 104, 172],
-    skyBot: [184, 224, 248],
-    farHill: '#8ca9c4',
-    nearHill: '#5f7e9c',
-    ground: '#e8f1f8',
-    cloudTop: 'rgba(255,255,255,0.96)',
-    cloudBot: 'rgba(202,219,235,0.9)'
-  },
-  desert: {
-    skyTop: [38, 122, 194],
-    skyBot: [242, 206, 152],
-    farHill: '#d8ab6e',
-    nearHill: '#be8a4c',
-    ground: '#cfa064',
-    cloudTop: 'rgba(255,248,236,0.94)',
-    cloudBot: 'rgba(226,204,176,0.88)'
+    sunY: 0.2,
+    nightWeight: 1.0,
+    shade: 0.34,
+    cloudTop: [56, 78, 108],
+    cloudBot: [24, 38, 58]
   }
 };
+
+const BIOME_PALETTES = {
+  海岸: { farHill: '#6ab88f', nearHill: '#469666', ground: '#c7aa78' },
+  岛屿: { farHill: '#5bb59a', nearHill: '#399679', ground: '#e2c48c' },
+  森林: { farHill: '#589c74', nearHill: '#33754d', ground: '#5c8a52' },
+  沙漠: { farHill: '#d8ab6e', nearHill: '#be8a4c', ground: '#cfa064' },
+  峡谷: { farHill: '#c97a53', nearHill: '#9a4f35', ground: '#b86c48' },
+  雪山: { farHill: '#8ca9c4', nearHill: '#5f7e9c', ground: '#e8f1f8' },
+  都市: { farHill: '#64748b', nearHill: '#475569', ground: '#788496' },
+  海洋: { farHill: '#38bdf8', nearHill: '#0284c7', ground: '#0369a1' }
+};
+
+function tintNight(hexOrRgb, shade) {
+  const rgb = Array.isArray(hexOrRgb) ? hexOrRgb : hexToRgb(hexOrRgb);
+  return `rgb(${Math.round(rgb[0] * shade)},${Math.round(rgb[1] * shade + 12 * (1 - shade))},${Math.round(rgb[2] * shade + 34 * (1 - shade))})`;
+}
+
+function resolveDynamicVisuals(sim, activeCity, env) {
+  const setting = sim.themeSetting || 'auto';
+
+  if (setting !== 'auto') {
+    const fixedBiomeMap = {
+      dawn: activeCity.biome,
+      coast: '海岸',
+      sunset: activeCity.biome,
+      night: activeCity.biome,
+      snow: '雪山',
+      desert: '沙漠'
+    };
+    const sky = SKY_PRESETS[setting] || SKY_PRESETS.day;
+    const b = BIOME_PALETTES[fixedBiomeMap[setting]] || BIOME_PALETTES['海岸'];
+    return {
+      themeKey: setting,
+      dominantBiome: fixedBiomeMap[setting],
+      skyTop: sky.skyTop,
+      skyBot: sky.skyBot,
+      sunY: sky.sunY,
+      nightWeight: sky.nightWeight,
+      lit: sky.nightWeight > 0.3,
+      farHill: tintNight(b.farHill, sky.shade),
+      nearHill: tintNight(b.nearHill, sky.shade),
+      ground: tintNight(b.ground, sky.shade),
+      cloudTop: `rgba(${sky.cloudTop[0]},${sky.cloudTop[1]},${sky.cloudTop[2]},0.93)`,
+      cloudBot: `rgba(${sky.cloudBot[0]},${sky.cloudBot[1]},${sky.cloudBot[2]},0.88)`
+    };
+  }
+
+  // Dynamic Auto Mode: blends both time-of-day (dawn->day->dusk->night) AND en-route terrain biomes!
+  const skyA = SKY_PRESETS[env.todA] || SKY_PRESETS.day;
+  const skyB = SKY_PRESETS[env.todB] || skyA;
+  const st = env.todBlend || 0;
+  const skyTop = lerpRgbArr(skyA.skyTop, skyB.skyTop, st);
+  const skyBot = lerpRgbArr(skyA.skyBot, skyB.skyBot, st);
+  const cTop = lerpRgbArr(skyA.cloudTop, skyB.cloudTop, st);
+  const cBot = lerpRgbArr(skyA.cloudBot, skyB.cloudBot, st);
+  const shade = lerpNum(skyA.shade, skyB.shade, st);
+  const nightWeight = lerpNum(skyA.nightWeight, skyB.nightWeight, st);
+  const sunY = lerpNum(skyA.sunY, skyB.sunY, st);
+
+  const bA = BIOME_PALETTES[env.biomeA] || BIOME_PALETTES['海岸'];
+  const bB = BIOME_PALETTES[env.biomeB] || bA;
+  const bt = env.biomeBlend || 0;
+  const dominantBiome = bt >= 0.5 ? env.biomeB : env.biomeA;
+
+  return {
+    themeKey: nightWeight > 0.65 ? 'night' : env.currentTimeOfDay,
+    dominantBiome,
+    skyTop,
+    skyBot,
+    sunY,
+    nightWeight,
+    lit: nightWeight > 0.24,
+    farHill: tintNight(lerpHex(bA.farHill, bB.farHill, bt).match(/\d+/g).map(Number), shade),
+    nearHill: tintNight(lerpHex(bA.nearHill, bB.nearHill, bt).match(/\d+/g).map(Number), shade),
+    ground: tintNight(lerpHex(bA.ground, bB.ground, bt).match(/\d+/g).map(Number), shade),
+    cloudTop: `rgba(${cTop[0]},${cTop[1]},${cTop[2]},0.93)`,
+    cloudBot: `rgba(${cBot[0]},${cBot[1]},${cBot[2]},0.88)`
+  };
+}
 
 export function renderFlightFrame(sim, canvases) {
   renderWorldCanvas(sim, canvases.world);
@@ -93,30 +185,32 @@ function renderWorldCanvas(sim, canvas) {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+  const env = getRouteEnvironment(sim);
   const remKm = getRemainingKm(sim);
   const activeCity =
     remKm < sim.totalDistKm * 0.5
       ? sim.headingReversed ? sim.origin : sim.dest
       : sim.headingReversed ? sim.dest : sim.origin;
-  const theme = resolveTheme(sim, activeCity);
-  const pal = THEME_PALETTES[theme];
-  const altNorm = Math.min(1, sim.altitude / 7500);
+  const pal = resolveDynamicVisuals(sim, activeCity, env);
+  const theme = pal.themeKey;
+  const alt = Math.max(0, sim.altitude - env.groundElevFt);
+  const altNorm = Math.min(1, alt / 7500);
 
   // Sky Gradient
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  const topR = Math.max(4, Math.round(pal.skyTop[0] * (1 - altNorm * 0.45)));
-  const topG = Math.max(8, Math.round(pal.skyTop[1] * (1 - altNorm * 0.45)));
-  const topB = Math.max(22, Math.round(pal.skyTop[2] * (1 - altNorm * 0.25)));
-  const botR = Math.max(12, Math.round(pal.skyBot[0] * (1 - altNorm * 0.3)));
-  const botG = Math.max(24, Math.round(pal.skyBot[1] * (1 - altNorm * 0.3)));
-  const botB = Math.max(46, Math.round(pal.skyBot[2] * (1 - altNorm * 0.18)));
+  const topR = Math.max(4, Math.round(pal.skyTop[0] * (1 - altNorm * 0.42)));
+  const topG = Math.max(8, Math.round(pal.skyTop[1] * (1 - altNorm * 0.42)));
+  const topB = Math.max(22, Math.round(pal.skyTop[2] * (1 - altNorm * 0.24)));
+  const botR = Math.max(12, Math.round(pal.skyBot[0] * (1 - altNorm * 0.28)));
+  const botG = Math.max(24, Math.round(pal.skyBot[1] * (1 - altNorm * 0.28)));
+  const botB = Math.max(46, Math.round(pal.skyBot[2] * (1 - altNorm * 0.16)));
   grad.addColorStop(0, `rgb(${topR},${topG},${topB})`);
   grad.addColorStop(1, `rgb(${botR},${botG},${botB})`);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Sun or Moon glow
-  if (theme === 'night') {
+  // Dynamic Sun or Crescent Moon
+  if (pal.nightWeight >= 0.65) {
     ctx.save();
     ctx.fillStyle = 'rgba(255, 250, 220, 0.92)';
     ctx.shadowColor = 'rgba(220, 235, 255, 0.55)';
@@ -124,36 +218,29 @@ function renderWorldCanvas(sim, canvas) {
     ctx.beginPath();
     ctx.arc(w * 0.82, h * 0.2, 22, 0, Math.PI * 2);
     ctx.fill();
-    ctx.globalCompositeOperation = 'source-over';
     ctx.shadowBlur = 0;
     ctx.fillStyle = `rgb(${topR},${topG},${topB})`;
     ctx.beginPath();
     ctx.arc(w * 0.82 + 8, h * 0.2 - 5, 19, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-  } else if (theme === 'sunset') {
-    const sunGrad = ctx.createRadialGradient(w * 0.72, h * 0.54, 10, w * 0.72, h * 0.54, 150);
-    sunGrad.addColorStop(0, 'rgba(255, 235, 170, 0.95)');
-    sunGrad.addColorStop(0.25, 'rgba(255, 170, 95, 0.55)');
-    sunGrad.addColorStop(1, 'rgba(255, 120, 80, 0)');
-    ctx.fillStyle = sunGrad;
-    ctx.beginPath();
-    ctx.arc(w * 0.72, h * 0.54, 150, 0, Math.PI * 2);
-    ctx.fill();
   } else {
-    const sunGrad = ctx.createRadialGradient(w * 0.84, h * 0.18, 6, w * 0.84, h * 0.18, 95);
-    sunGrad.addColorStop(0, 'rgba(255, 252, 224, 0.95)');
-    sunGrad.addColorStop(0.35, 'rgba(255, 244, 180, 0.35)');
-    sunGrad.addColorStop(1, 'rgba(255, 244, 180, 0)');
+    const sunX = w * (pal.sunY > 0.35 ? 0.74 : 0.84);
+    const sunY = h * pal.sunY;
+    const isLow = pal.sunY > 0.35;
+    const sunGrad = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, isLow ? 150 : 95);
+    sunGrad.addColorStop(0, isLow ? 'rgba(255, 235, 175, 0.95)' : 'rgba(255, 252, 224, 0.95)');
+    sunGrad.addColorStop(0.3, isLow ? 'rgba(255, 175, 105, 0.52)' : 'rgba(255, 244, 180, 0.35)');
+    sunGrad.addColorStop(1, 'rgba(255, 140, 90, 0)');
     ctx.fillStyle = sunGrad;
     ctx.beginPath();
-    ctx.arc(w * 0.84, h * 0.18, 95, 0, Math.PI * 2);
+    ctx.arc(sunX, sunY, isLow ? 150 : 95, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Stars at altitude or night
-  if (altNorm > 0.26 || theme === 'night') {
-    const starAlpha = theme === 'night' ? 0.9 : Math.min(0.85, (altNorm - 0.26) * 1.2);
+  // Stars at high altitude, dawn, dusk, or night
+  if (altNorm > 0.26 || pal.nightWeight > 0.18) {
+    const starAlpha = Math.min(0.92, Math.max(pal.nightWeight, (altNorm - 0.26) * 1.2));
     for (let i = 0; i < 75; i++) {
       const twinkle = 0.65 + 0.35 * Math.sin(performance.now() * 0.003 + i);
       ctx.fillStyle = `rgba(255,255,255,${starAlpha * twinkle})`;
@@ -166,14 +253,13 @@ function renderWorldCanvas(sim, canvas) {
     }
   }
 
-  // Smooth ground & camera Y tracking (zero snap on liftoff or touchdown)
+  // Smooth ground & camera Y tracking (relative to local terrain/airport elevation!)
   const isDouble = sim.model.decks === 2;
   const isFalcon = sim.model.id === 'falcon8';
   const fuseH = isDouble ? 17 : isFalcon ? 9.5 : 12.5;
   const planeScale = sim.model.lengthScale * 1.06;
   const wheelClearance = (fuseH + 15.4) * planeScale;
 
-  const alt = Math.max(0, sim.altitude);
   const camBlend = 1 - Math.exp(-alt / 260);
   const groundScreenY = h * 0.75 + alt * 0.32;
 
@@ -182,13 +268,15 @@ function renderWorldCanvas(sim, canvas) {
 
   // Terrain & Airport when near ground
   if (groundScreenY < h + 280) {
-    drawTerrainAndRunway(ctx, w, h, groundScreenY, sim, activeCity, theme, pal);
+    drawTerrainAndRunway(ctx, w, h, groundScreenY, sim, activeCity, pal, env);
   }
 
-  // Weather effects (rain / storm / snow)
+  // Dynamic localized weather effects (rain / storm / snow)
   const signedRem = getSignedRemainingKm(sim);
-  if (sim.inStorm || (sim.wetRunway && signedRem > -8 && signedRem < 38) || sim.snowing || theme === 'snow') {
-    drawWeatherEffects(ctx, w, h, sim, theme);
+  const hasSnow = env.snowLevel > 0.25 || sim.snowing || pal.dominantBiome === '雪山' && (sim.weatherType === 'snow' || theme === 'snow');
+  const hasRain = sim.inStorm || env.rainLevel > 0.25 || env.stormLevel > 0.35 || (sim.wetRunway && signedRem > -8 && signedRem < 38);
+  if (hasSnow || hasRain) {
+    drawWeatherEffects(ctx, w, h, sim, pal.dominantBiome, hasSnow, hasRain);
   }
 
   // Plane position smoothly blends from runway wheels-on-tarmac to airborne cruise height
@@ -324,106 +412,144 @@ function drawCloudLayers(ctx, w, h, sim, groundScreenY, pal) {
   }
 }
 
-function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, theme, pal) {
-  // Layer 1: Distant jagged peaks or city skyline
+function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, pal, env) {
+  const biome = pal.dominantBiome || city.biome;
+  const theme = pal.themeKey;
   const scrollFar = (sim.xWorldPx * 0.14) % 560;
-  ctx.fillStyle = pal.farHill;
-  if (theme === 'snow') {
-    for (let x = -560; x <= w + 560; x += 180) {
-      const px = x - scrollFar;
-      ctx.beginPath();
-      ctx.moveTo(px, groundY);
-      ctx.lineTo(px + 90, groundY - 175);
-      ctx.lineTo(px + 180, groundY);
-      ctx.closePath();
-      ctx.fill();
-      // Snow cap
-      ctx.fillStyle = '#f8fafc';
-      ctx.beginPath();
-      ctx.moveTo(px + 90, groundY - 175);
-      ctx.lineTo(px + 58, groundY - 112);
-      ctx.lineTo(px + 78, groundY - 104);
-      ctx.lineTo(px + 94, groundY - 118);
-      ctx.lineTo(px + 114, groundY - 108);
-      ctx.lineTo(px + 122, groundY - 112);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = pal.farHill;
+  const scrollMed = (sim.xWorldPx * 0.34) % 440;
+
+  if (biome === '海洋') {
+    // Open ocean waves when flying across sea straits
+    ctx.fillStyle = pal.farHill;
+    ctx.fillRect(0, groundY - 6, w, 12);
+    ctx.fillStyle = pal.ground;
+    ctx.fillRect(0, groundY - 2, w, h - groundY + 4);
+    ctx.strokeStyle = 'rgba(224, 242, 254, 0.45)';
+    ctx.lineWidth = 2;
+    const waveScroll = (sim.xWorldPx * 0.65) % 90;
+    for (let y = groundY + 6; y < groundY + 48; y += 14) {
+      for (let x = -90; x < w + 90; x += 90) {
+        ctx.beginPath();
+        ctx.moveTo(x - waveScroll, y);
+        ctx.quadraticCurveTo(x - waveScroll + 22, y - 4, x - waveScroll + 45, y);
+        ctx.stroke();
+      }
     }
   } else {
-    ctx.beginPath();
-    ctx.moveTo(0, groundY);
-    for (let x = -560; x <= w + 560; x += 280) {
-      ctx.quadraticCurveTo(x - scrollFar + 140, groundY - 155, x - scrollFar + 280, groundY);
+    // Layer 1: Distant mountains, red sandstone canyons, or rolling hills
+    ctx.fillStyle = pal.farHill;
+    if (biome === '雪山' || theme === 'snow') {
+      for (let x = -560; x <= w + 560; x += 180) {
+        const px = x - scrollFar;
+        ctx.beginPath();
+        ctx.moveTo(px, groundY);
+        ctx.lineTo(px + 90, groundY - 175);
+        ctx.lineTo(px + 180, groundY);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = pal.lit ? '#cbd5e1' : '#f8fafc';
+        ctx.beginPath();
+        ctx.moveTo(px + 90, groundY - 175);
+        ctx.lineTo(px + 58, groundY - 112);
+        ctx.lineTo(px + 78, groundY - 104);
+        ctx.lineTo(px + 94, groundY - 118);
+        ctx.lineTo(px + 114, groundY - 108);
+        ctx.lineTo(px + 122, groundY - 112);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = pal.farHill;
+      }
+    } else if (biome === '峡谷') {
+      // Stepped flat-topped sandstone canyon mesas
+      for (let x = -560; x <= w + 560; x += 240) {
+        const mx = x - scrollFar;
+        ctx.beginPath();
+        ctx.moveTo(mx + 10, groundY);
+        ctx.lineTo(mx + 38, groundY - 135);
+        ctx.lineTo(mx + 150, groundY - 135);
+        ctx.lineTo(mx + 190, groundY - 72);
+        ctx.lineTo(mx + 225, groundY);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = 'rgba(254, 215, 170, 0.22)';
+        ctx.fillRect(mx + 42, groundY - 112, 108, 6);
+        ctx.fillRect(mx + 30, groundY - 78, 152, 5);
+        ctx.fillStyle = pal.farHill;
+      }
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(0, groundY);
+      for (let x = -560; x <= w + 560; x += 280) {
+        ctx.quadraticCurveTo(x - scrollFar + 140, groundY - 150, x - scrollFar + 280, groundY);
+      }
+      ctx.lineTo(w, groundY + 40);
+      ctx.lineTo(0, groundY + 40);
+      ctx.fill();
     }
-    ctx.lineTo(w, groundY + 40);
-    ctx.lineTo(0, groundY + 40);
-    ctx.fill();
-  }
 
-  // Night / Coast distant city skyline silhouettes
-  if (theme === 'night' || theme === 'sunset') {
-    const cityScroll = (sim.xWorldPx * 0.22) % 480;
-    for (let x = -480; x < w + 480; x += 48) {
-      const bx = x - cityScroll;
-      const bh = 38 + ((Math.abs(x) * 37) % 68);
-      ctx.fillStyle = theme === 'night' ? '#132238' : '#3d2c4a';
-      ctx.fillRect(bx, groundY - bh, 36, bh);
-      if (theme === 'night') {
-        ctx.fillStyle = 'rgba(253, 224, 71, 0.72)';
-        for (let wy = groundY - bh + 6; wy < groundY - 8; wy += 9) {
-          for (let wx = bx + 5; wx < bx + 30; wx += 8) {
-            if ((wx + wy) % 3 !== 0) ctx.fillRect(wx, wy, 4, 4);
+    // Distant urban skyscrapers (always in 都市, or dusk/night cities)
+    if (biome === '都市' || pal.lit) {
+      const cityScroll = (sim.xWorldPx * 0.22) % 480;
+      for (let x = -480; x < w + 480; x += 48) {
+        const bx = x - cityScroll;
+        const bh = (biome === '都市' ? 58 : 36) + ((Math.abs(x) * 37) % 72);
+        ctx.fillStyle = pal.nightWeight > 0.5 ? '#132238' : biome === '都市' ? '#334155' : '#3d2c4a';
+        ctx.fillRect(bx, groundY - bh, 36, bh);
+        if (pal.lit || biome === '都市') {
+          ctx.fillStyle = pal.lit ? 'rgba(253, 224, 71, 0.78)' : 'rgba(186, 230, 253, 0.45)';
+          for (let wy = groundY - bh + 6; wy < groundY - 8; wy += 9) {
+            for (let wx = bx + 5; wx < bx + 30; wx += 8) {
+              if ((wx + wy) % 3 !== 0) ctx.fillRect(wx, wy, 4, 4);
+            }
           }
         }
       }
     }
-  }
 
-  // Layer 2: Closer rolling hills / sand dunes
-  const scrollMed = (sim.xWorldPx * 0.34) % 440;
-  ctx.fillStyle = pal.nearHill;
-  ctx.beginPath();
-  ctx.moveTo(0, groundY);
-  for (let x = -440; x <= w + 440; x += 220) {
-    ctx.quadraticCurveTo(x - scrollMed + 110, groundY - 95, x - scrollMed + 220, groundY);
-  }
-  ctx.lineTo(w, groundY + 40);
-  ctx.lineTo(0, groundY + 40);
-  ctx.fill();
-
-  // Detailed trees matching theme
-  const treeScroll = (sim.xWorldPx * 0.68) % 260;
-  for (let x = -260; x < w + 260; x += 260) {
-    const tx = x - treeScroll + 80;
-    if (theme === 'coast' || theme === 'sunset' || (theme === 'desert' && x % 520 === 0)) {
-      drawPalmTree(ctx, tx, groundY);
-    } else if (theme === 'snow' || city.biome === '森林') {
-      drawPineTree(ctx, tx, groundY, theme === 'snow');
+    // Layer 2: Closer rolling hills / sand dunes
+    ctx.fillStyle = pal.nearHill;
+    ctx.beginPath();
+    ctx.moveTo(0, groundY);
+    for (let x = -440; x <= w + 440; x += 220) {
+      ctx.quadraticCurveTo(x - scrollMed + 110, groundY - 92, x - scrollMed + 220, groundY);
     }
-  }
+    ctx.lineTo(w, groundY + 40);
+    ctx.lineTo(0, groundY + 40);
+    ctx.fill();
 
-  // Natural open ground baseline (so runway does NOT extend infinitely across the world!)
-  ctx.fillStyle = pal.ground;
-  ctx.fillRect(0, groundY - 2, w, h - groundY + 4);
+    // Biome-specific trees
+    const treeScroll = (sim.xWorldPx * 0.68) % 260;
+    for (let x = -260; x < w + 260; x += 260) {
+      const tx = x - treeScroll + 80;
+      if (biome === '海岸' || biome === '岛屿' || (biome === '沙漠' && x % 520 === 0)) {
+        drawPalmTree(ctx, tx, groundY);
+      } else if (biome === '雪山' || biome === '森林') {
+        drawPineTree(ctx, tx, groundY, biome === '雪山');
+      }
+    }
 
-  // Subtle natural terrain texture bands scrolling with ground speed
-  const texScroll = (sim.xWorldPx * 1.0) % 140;
-  ctx.fillStyle = theme === 'snow'
-    ? 'rgba(203, 213, 225, 0.45)'
-    : theme === 'desert'
-    ? 'rgba(180, 120, 56, 0.22)'
-    : 'rgba(60, 110, 62, 0.16)';
-  for (let x = -140; x < w + 140; x += 140) {
-    ctx.fillRect(x - texScroll, groundY + 6, 56, 4);
-    ctx.fillRect(x - texScroll + 75, groundY + 22, 34, 3);
+    // Natural open ground baseline (so runway does NOT extend infinitely across the world!)
+    ctx.fillStyle = pal.ground;
+    ctx.fillRect(0, groundY - 2, w, h - groundY + 4);
+
+    // Subtle natural terrain texture bands scrolling with ground speed
+    const texScroll = (sim.xWorldPx * 1.0) % 140;
+    ctx.fillStyle = biome === '雪山'
+      ? 'rgba(203, 213, 225, 0.45)'
+      : biome === '沙漠' || biome === '峡谷'
+      ? 'rgba(180, 120, 56, 0.24)'
+      : 'rgba(60, 110, 62, 0.16)';
+    for (let x = -140; x < w + 140; x += 140) {
+      ctx.fillRect(x - texScroll, groundY + 6, 56, 4);
+      ctx.fillRect(x - texScroll + 75, groundY + 22, 34, 3);
+    }
   }
 
   // Finite 10 km Departure & Arrival Airports (exact 220 px = 1 km, 2,200 px = 10 km)
   const RW_PX_PER_KM = 220;
   const planeX = w * 0.42;
   const signedRem = getSignedRemainingKm(sim);
-  const lit = theme === 'night' || theme === 'sunset';
+  const lit = pal.lit;
 
   const drawDep = !sim.hasTakenOff ||
     (!sim.headingReversed && sim.traveledKm < 16) ||
@@ -433,7 +559,8 @@ function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, theme, pal) {
     const depStartX = planeX + (-0.8 - sim.traveledKm) * RW_PX_PER_KM;
     const depEndX = planeX + (9.2 - sim.traveledKm) * RW_PX_PER_KM;
     if (depEndX > -220 && depStartX < w + 220) {
-      drawAirportComplex(ctx, depStartX + 275, groundY, lit, theme, sim.origin.name);
+      drawPlateauFoundation(ctx, depStartX, depEndX, groundY, sim.origin.elevationFt || 0, sim.origin.biome);
+      drawAirportComplex(ctx, depStartX + 275, groundY, lit, theme, sim.origin.name, sim.origin.biome, sim.origin.elevationFt || 0);
       drawFiniteRunway(ctx, depStartX, depEndX, groundY, sim, theme, false);
     }
   }
@@ -448,9 +575,31 @@ function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, theme, pal) {
     const arrEndX = planeX + (signedRem + 1.0) * RW_PX_PER_KM;
     if (arrEndX > -260 && arrStartX < w + 260) {
       const targetCity = sim.headingReversed ? sim.origin : sim.dest;
-      drawAirportComplex(ctx, arrStartX + 980, groundY, lit, theme, targetCity.name);
+      drawPlateauFoundation(ctx, arrStartX, arrEndX, groundY, targetCity.elevationFt || 0, targetCity.biome);
+      drawAirportComplex(ctx, arrStartX + 980, groundY, lit, theme, targetCity.name, targetCity.biome, targetCity.elevationFt || 0);
       drawFiniteRunway(ctx, arrStartX, arrEndX, groundY, sim, theme, true);
     }
+  }
+}
+
+function drawPlateauFoundation(ctx, rwStartX, rwEndX, groundY, elevFt, biome) {
+  const visLeft = Math.max(-40, rwStartX);
+  const visRight = Math.min(ctx.canvas.width + 40, rwEndX);
+  if (visRight <= visLeft) return;
+
+  if (elevFt >= 250) {
+    // High-altitude cliff / plateau terrace retaining wall under runway
+    const wallH = Math.min(64, 18 + elevFt * 0.02);
+    ctx.fillStyle = biome === '峡谷' ? '#7c2d12' : biome === '雪山' ? '#475569' : '#57534e';
+    ctx.fillRect(visLeft - 14, groundY + 34, visRight - visLeft + 28, wallH);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+    for (let px = Math.floor(visLeft / 85) * 85; px < visRight; px += 85) {
+      ctx.fillRect(px, groundY + 38, 14, wallH - 4);
+    }
+  } else if (biome === '岛屿' || biome === '海岸') {
+    // Coastal seawall breakwater rim
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(visLeft - 10, groundY + 38, visRight - visLeft + 20, 8);
   }
 }
 
@@ -647,20 +796,42 @@ function drawPineTree(ctx, tx, groundY, snowDusted) {
   ctx.restore();
 }
 
-function drawAirportComplex(ctx, anchorX, groundY, lit, theme, cityName = '') {
+function drawAirportComplex(ctx, anchorX, groundY, lit, theme, cityName = '', biome = '海岸', elevFt = 0) {
   ctx.save();
+  const isSnow = biome === '雪山';
+  const isDesert = biome === '沙漠' || biome === '峡谷';
+  const isUrban = biome === '都市';
+  const isCoast = biome === '海岸' || biome === '岛屿';
 
-  // 1. Maintenance Hangar (left of terminal)
+  // 1. Maintenance Hangar (left of terminal, snow-covered or desert-tinted by biome)
   const hangarX = anchorX - 370;
-  ctx.fillStyle = '#64748b';
+  ctx.fillStyle = isDesert ? '#c99b72' : isSnow ? '#475569' : '#64748b';
   ctx.fillRect(hangarX, groundY - 56, 118, 56);
-  // Arched hangar roof
-  ctx.fillStyle = '#334155';
+  // Arched hangar roof (steep A-frame in snow/forest, arched in coast/urban, flat dome in desert)
+  ctx.fillStyle = isDesert ? '#9a6b47' : '#334155';
   ctx.beginPath();
-  ctx.moveTo(hangarX - 6, groundY - 56);
-  ctx.quadraticCurveTo(hangarX + 59, groundY - 78, hangarX + 124, groundY - 56);
+  if (isSnow) {
+    ctx.moveTo(hangarX - 8, groundY - 56);
+    ctx.lineTo(hangarX + 59, groundY - 84);
+    ctx.lineTo(hangarX + 126, groundY - 56);
+  } else {
+    ctx.moveTo(hangarX - 6, groundY - 56);
+    ctx.quadraticCurveTo(hangarX + 59, groundY - 78, hangarX + 124, groundY - 56);
+  }
   ctx.closePath();
   ctx.fill();
+  if (isSnow) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(hangarX - 8, groundY - 56);
+    ctx.lineTo(hangarX + 59, groundY - 84);
+    ctx.lineTo(hangarX + 126, groundY - 56);
+    ctx.lineTo(hangarX + 114, groundY - 56);
+    ctx.lineTo(hangarX + 59, groundY - 78);
+    ctx.lineTo(hangarX + 4, groundY - 56);
+    ctx.closePath();
+    ctx.fill();
+  }
   // Steel ribs
   ctx.strokeStyle = '#94a3b8';
   ctx.lineWidth = 1.4;
@@ -708,43 +879,84 @@ function drawAirportComplex(ctx, anchorX, groundY, lit, theme, cityName = '') {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(wsX + 7, groundY - 43 + wave * 0.3, 6, 5.5);
 
-  // 3. Grand Two-Tier International Terminal
+  // 3. Grand Biome-Differentiated International Terminal
   const termX = anchorX - 180;
-  const termW = 228;
-  // Base concrete concourse
-  ctx.fillStyle = '#e2e8f0';
+  const termW = isUrban ? 248 : 228;
+  // Base concrete / sandstone / timber concourse
+  ctx.fillStyle = isDesert ? '#f3d5b5' : isSnow ? '#e2e8f0' : isUrban ? '#cbd5e1' : '#f1f5f9';
   ctx.fillRect(termX, groundY - 64, termW, 64);
   // Lower stone fascia
-  ctx.fillStyle = '#94a3b8';
+  ctx.fillStyle = isDesert ? '#b47a4c' : isSnow ? '#64748b' : '#94a3b8';
   ctx.fillRect(termX, groundY - 16, termW, 16);
-  // Sweeping vaulted wing canopy roof
-  ctx.fillStyle = '#1e293b';
-  ctx.beginPath();
-  ctx.moveTo(termX - 18, groundY - 64);
-  ctx.quadraticCurveTo(termX + termW * 0.5, groundY - 86, termX + termW + 22, groundY - 68);
-  ctx.lineTo(termX + termW + 14, groundY - 58);
-  ctx.quadraticCurveTo(termX + termW * 0.5, groundY - 72, termX - 12, groundY - 56);
-  ctx.closePath();
-  ctx.fill();
-  // Skylight roof accents
-  ctx.fillStyle = lit ? '#bae6fd' : '#38bdf8';
-  ctx.fillRect(termX + 28, groundY - 72, 64, 4);
-  ctx.fillRect(termX + 124, groundY - 72, 64, 4);
 
-  // Illuminated Terminal Airport Signboard
+  if (isSnow) {
+    // Steep alpine timber chalet roof with snow drift
+    ctx.fillStyle = '#451a03';
+    ctx.beginPath();
+    ctx.moveTo(termX - 18, groundY - 64);
+    ctx.lineTo(termX + termW * 0.5, groundY - 96);
+    ctx.lineTo(termX + termW + 18, groundY - 64);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(termX - 18, groundY - 64);
+    ctx.lineTo(termX + termW * 0.5, groundY - 96);
+    ctx.lineTo(termX + termW + 18, groundY - 64);
+    ctx.lineTo(termX + termW + 6, groundY - 62);
+    ctx.lineTo(termX + termW * 0.5, groundY - 88);
+    ctx.lineTo(termX - 6, groundY - 62);
+    ctx.closePath();
+    ctx.fill();
+  } else if (isDesert) {
+    // Sandstone flat roof with cooling domes
+    ctx.fillStyle = '#9a6b47';
+    ctx.fillRect(termX - 8, groundY - 68, termW + 16, 7);
+    ctx.fillStyle = '#e7c6a5';
+    [termX + 44, termX + termW - 44].forEach(dx => {
+      ctx.beginPath(); ctx.arc(dx, groundY - 68, 18, Math.PI, 0); ctx.fill();
+    });
+  } else if (isUrban) {
+    // Megacity sleek high-rise twin wings + skybridge
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(termX + 8, groundY - 94, 62, 32);
+    ctx.fillRect(termX + termW - 70, groundY - 94, 62, 32);
+    ctx.fillStyle = lit ? '#fde047' : '#38bdf8';
+    ctx.fillRect(termX + 16, groundY - 86, 46, 18);
+    ctx.fillRect(termX + termW - 62, groundY - 86, 46, 18);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(termX + 70, groundY - 82, termW - 140, 10);
+  } else {
+    // Sweeping coastal / forest cantilevered canopy roof
+    ctx.fillStyle = isCoast ? '#0f766e' : '#1e293b';
+    ctx.beginPath();
+    ctx.moveTo(termX - 18, groundY - 64);
+    ctx.quadraticCurveTo(termX + termW * 0.5, groundY - 86, termX + termW + 22, groundY - 68);
+    ctx.lineTo(termX + termW + 14, groundY - 58);
+    ctx.quadraticCurveTo(termX + termW * 0.5, groundY - 72, termX - 12, groundY - 56);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = lit ? '#bae6fd' : '#38bdf8';
+    ctx.fillRect(termX + 28, groundY - 72, 64, 4);
+    ctx.fillRect(termX + 124, groundY - 72, 64, 4);
+  }
+
+  // Illuminated Terminal Airport Signboard (with real terrain elevation!)
   if (cityName) {
+    const signW = 148;
+    const signX = termX + (termW - signW) * 0.5;
     ctx.fillStyle = '#0f172a';
-    ctx.fillRect(termX + 54, groundY - 62, 120, 12);
+    ctx.fillRect(signX, groundY - 62, signW, 13);
     ctx.fillStyle = '#fde047';
-    ctx.font = 'bold 8.5px sans-serif';
+    ctx.font = 'bold 8px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`${cityName}国际机场`, termX + 114, groundY - 53);
+    ctx.fillText(`${cityName}国际机场 · ${elevFt}ft`, termX + termW * 0.5, groundY - 52.5);
     ctx.textAlign = 'left';
   }
 
   // Two-story glass curtain wall with steel mullions
   const glassGrad = ctx.createLinearGradient(0, groundY - 48, 0, groundY - 16);
-  if (lit) {
+  if (lit || isSnow) {
     glassGrad.addColorStop(0, '#fde68a');
     glassGrad.addColorStop(1, '#f59e0b');
   } else {
@@ -761,8 +973,9 @@ function drawAirportComplex(ctx, anchorX, groundY, lit, theme, cityName = '') {
     ctx.beginPath(); ctx.moveTo(mx, groundY - 48); ctx.lineTo(mx, groundY - 16); ctx.stroke();
   }
 
-  // Dual Articulated Glass Jetbridges
-  [termX + termW - 4, termX + termW - 64].forEach((jx, idx) => {
+  // Articulated Glass Jetbridges (3 for Megacity hubs, 2 for standard)
+  const jOffsets = isUrban ? [termX + termW - 4, termX + termW - 58, termX + termW - 112] : [termX + termW - 4, termX + termW - 64];
+  jOffsets.forEach((jx, idx) => {
     const jw = idx === 0 ? 44 : 34;
     const jy = idx === 0 ? groundY - 32 : groundY - 26;
     ctx.fillStyle = '#cbd5e1';
@@ -773,17 +986,36 @@ function drawAirportComplex(ctx, anchorX, groundY, lit, theme, cityName = '') {
     ctx.fillRect(jx + jw - 8, jy + 9, 4, groundY - (jy + 9));
   });
 
-  // Apron ground service vehicle (fuel / shuttle bus)
+  // Biome-specific ground support vehicle (Snowblower in Snow, Shuttle/Bowser elsewhere)
   const vehX = termX + termW + 8;
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = isSnow ? '#f97316' : '#f8fafc';
   ctx.fillRect(vehX, groundY - 12, 26, 9);
-  ctx.fillStyle = '#0284c7';
+  ctx.fillStyle = isSnow ? '#facc15' : '#0284c7';
   ctx.fillRect(vehX + 16, groundY - 12, 10, 5);
   ctx.fillStyle = '#0f172a';
   ctx.beginPath();
   ctx.arc(vehX + 6, groundY - 2, 3, 0, Math.PI * 2);
   ctx.arc(vehX + 21, groundY - 2, 3, 0, Math.PI * 2);
   ctx.fill();
+
+  // Coastal Lighthouse or Alpine Radar Dome beside tower
+  if (isCoast) {
+    const lhX = anchorX + 154;
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(lhX - 7, groundY); ctx.lineTo(lhX - 4, groundY - 58); ctx.lineTo(lhX + 4, groundY - 58); ctx.lineTo(lhX + 7, groundY); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(lhX - 5.5, groundY - 38, 11, 12);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(lhX - 4, groundY - 64, 8, 6);
+  } else if (isSnow) {
+    const rdX = anchorX + 154;
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(rdX - 10, groundY - 16, 20, 16);
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath(); ctx.arc(rdX, groundY - 22, 13, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 1.5; ctx.stroke();
+  }
 
   // 4. Sculpted Air Traffic Control Tower (right of terminal)
   const twX = anchorX + 94;
@@ -878,9 +1110,9 @@ function drawAirportComplex(ctx, anchorX, groundY, lit, theme, cityName = '') {
   ctx.restore();
 }
 
-function drawWeatherEffects(ctx, w, h, sim, theme) {
+function drawWeatherEffects(ctx, w, h, sim, biome, hasSnow, hasRain) {
   const t = performance.now() * 0.015;
-  if (sim.snowing || theme === 'snow') {
+  if (hasSnow) {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
     for (let i = 0; i < 65; i++) {
       const sx = ((i * 113 - t * 14 + Math.sin(t * 0.08 + i) * 18) % w + w) % w;
@@ -890,7 +1122,7 @@ function drawWeatherEffects(ctx, w, h, sim, theme) {
       ctx.fill();
     }
   }
-  if (sim.inStorm || (sim.wetRunway && getRemainingKm(sim) < 38)) {
+  if (hasRain) {
     ctx.strokeStyle = 'rgba(205, 232, 255, 0.56)';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
@@ -1410,7 +1642,12 @@ function renderCabin(sim, canvas) {
   ctx.textAlign = 'left';
 
   // Cabin windows along fuselage
-  const winSky = sim.timeOfDay === 'night' ? '#0f172a' : '#38bdf8';
+  const winSky =
+    sim.timeOfDay === 'night'
+      ? '#0f172a'
+      : sim.timeOfDay === 'dawn' || sim.timeOfDay === 'dusk'
+      ? '#f59e0b'
+      : '#38bdf8';
   for (let d = 0; d < decks; d++) {
     const wy = decks === 2 ? (d === 0 ? 24 : 54) : 42;
     for (let wx = 50; wx < 330; wx += 18) {

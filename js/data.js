@@ -113,166 +113,330 @@ export const AIRCRAFT_MODELS = {
   }
 };
 
+export const REGIONS = [
+  { id: 'archipelago', name: '群岛海域', icon: '🏝' },
+  { id: 'mainland', name: '大陆腹地', icon: '🏙' },
+  { id: 'highland', name: '雪域高原', icon: '🏔' }
+];
+
 export const CITIES = [
-  // 群岛 (Archipelago)
+  // 群岛海域 (Archipelago — 10 airports)
   {
     id: 'sun_city',
     name: '太阳城',
     region: 'archipelago',
-    x: 115, y: 270,
+    x: 110, y: 268,
     biome: '海岸',
+    elevationFt: 18,
     landingFee: 65,
     isStarterHub: true,
     unlockedHub: true,
     hubPrice: 0,
     demand: 1.0,
-    desc: '阳光明媚的海滨枢纽，航空公司总部所在地。'
+    desc: '阳光明媚的海滨枢纽，航空公司总部所在地，跑道紧邻碧蓝海湾。'
   },
   {
     id: 'coral_bay',
     name: '珊瑚湾',
     region: 'archipelago',
-    x: 220, y: 128,
+    x: 208, y: 124,
     biome: '海岸',
+    elevationFt: 12,
     landingFee: 75,
     unlockedHub: false,
     hubPrice: 80000,
     demand: 0.92,
-    desc: '碧蓝海湾旁的旅游胜地，短途客流稳定。'
+    desc: '碧蓝海湾旁的度假胜地，海平线延伸至跨海跑道尽头。'
   },
   {
     id: 'seaview',
     name: '观海城',
     region: 'archipelago',
-    x: 365, y: 108,
-    biome: '海岸',
-    landingFee: 80,
+    x: 348, y: 96,
+    biome: '都市',
+    elevationFt: 35,
+    landingFee: 85,
     unlockedHub: false,
     hubPrice: 95000,
-    demand: 0.96,
-    desc: '北部重要海港都市，常有海风阵风。'
+    demand: 0.98,
+    desc: '北部海港商业都市，双航站楼矗立在湾区天际线前。'
+  },
+  {
+    id: 'palm_atoll',
+    name: '棕榈环礁',
+    region: 'archipelago',
+    x: 472, y: 108,
+    biome: '岛屿',
+    elevationFt: 8,
+    landingFee: 80,
+    unlockedHub: false,
+    hubPrice: 90000,
+    demand: 0.95,
+    desc: '海上珊瑚环礁人工跑道，海水与细白沙滩近在咫尺。'
   },
   {
     id: 'breeze_island',
     name: '微风岛',
     region: 'archipelago',
-    x: 590, y: 118,
+    x: 598, y: 112,
     biome: '岛屿',
+    elevationFt: 42,
     landingFee: 90,
     unlockedHub: false,
     hubPrice: 120000,
     demand: 1.05,
-    desc: '东北离岛机场，海风较大，跑道景色迷人。'
+    desc: '东北离岛机场，海风阵风频发，降落视野极为开阔。'
   },
   {
     id: 'cloud_valley',
     name: '云谷',
     region: 'archipelago',
-    x: 280, y: 315,
+    x: 256, y: 318,
     biome: '森林',
+    elevationFt: 380,
     landingFee: 70,
     unlockedHub: false,
     hubPrice: 75000,
     demand: 0.88,
-    desc: '群山环抱的绿色谷地，偶有低云与微弱气流。'
+    desc: '群山环抱的绿色林谷，机场建于海拔 380 英尺林间台地。'
   },
   {
     id: 'green_hill',
     name: '青山镇',
     region: 'archipelago',
-    x: 412, y: 256,
+    x: 378, y: 236,
     biome: '森林',
+    elevationFt: 520,
     landingFee: 75,
     unlockedHub: false,
     hubPrice: 85000,
     demand: 0.9,
-    desc: '群岛腹地的森林航空站，风景秀丽。'
+    desc: '群岛腹地海拔 520 英尺的山林航空站，松柏环绕跑道两侧。'
+  },
+  {
+    id: 'volcano_isle',
+    name: '熔岩岛',
+    region: 'archipelago',
+    x: 515, y: 205,
+    biome: '峡谷',
+    elevationFt: 640,
+    landingFee: 95,
+    unlockedHub: false,
+    hubPrice: 130000,
+    demand: 1.04,
+    desc: '火山岩台地高架机场，赤红岩壁矗立在群岛中东端。'
   },
   {
     id: 'sand_city',
     name: '沙原城',
     region: 'archipelago',
-    x: 495, y: 350,
+    x: 470, y: 350,
     biome: '沙漠',
+    elevationFt: 140,
     landingFee: 85,
     unlockedHub: false,
     hubPrice: 110000,
     demand: 1.02,
-    desc: '南部干燥沙漠机场，能见度极高。'
+    desc: '南部干燥沙漠砂岩枢纽，热浪与高能见度并存。'
   },
   {
     id: 'wind_city',
     name: '风城',
     region: 'archipelago',
-    x: 605, y: 270,
-    biome: '森林',
+    x: 612, y: 282,
+    biome: '海岸',
+    elevationFt: 32,
     landingFee: 85,
     unlockedHub: false,
     hubPrice: 115000,
     demand: 1.08,
-    desc: '东南沿海重要航空枢纽，经常降雨，跑道易湿滑。'
+    desc: '东南沿海重要贸易空港，阵雨频繁，进近需留意侧风与湿滑跑道。'
   },
 
-  // 大陆 (Mainland)
+  // 大陆腹地 (Mainland — 8 airports)
   {
     id: 'far_bay',
     name: '远湾',
     region: 'mainland',
-    x: 130, y: 245,
+    x: 112, y: 248,
     biome: '海岸',
+    elevationFt: 22,
     landingFee: 110,
     unlockedHub: false,
     hubPrice: 160000,
     demand: 1.12,
-    desc: '大陆西岸深水港，连接群岛航线的门户。'
+    desc: '大陆西岸深水海港机场，跨海航线进入内陆的首站门户。'
+  },
+  {
+    id: 'red_canyon',
+    name: '红岩谷',
+    region: 'mainland',
+    x: 225, y: 160,
+    biome: '峡谷',
+    elevationFt: 940,
+    landingFee: 115,
+    unlockedHub: false,
+    hubPrice: 175000,
+    demand: 1.06,
+    desc: '海拔 940 英尺红砂岩大峡谷高地机场，沿谷地滑跑极富震撼感。'
+  },
+  {
+    id: 'emerald_lake',
+    name: '翠湖城',
+    region: 'mainland',
+    x: 242, y: 332,
+    biome: '森林',
+    elevationFt: 460,
+    landingFee: 105,
+    unlockedHub: false,
+    hubPrice: 155000,
+    demand: 1.09,
+    desc: '碧绿湖畔森林航空港，雾气缭绕的林海跑道景色迷人。'
   },
   {
     id: 'iron_port',
     name: '铁港',
     region: 'mainland',
-    x: 280, y: 320,
+    x: 360, y: 298,
     biome: '都市',
+    elevationFt: 68,
     landingFee: 120,
     unlockedHub: false,
     hubPrice: 185000,
     demand: 1.15,
-    desc: '工业与贸易重镇，商务旅客众多。'
+    desc: '重工业与金融贸易双核都市，大型客货混装航班密集。'
   },
   {
     id: 'snow_ridge',
     name: '雪岭',
     region: 'mainland',
-    x: 370, y: 115,
+    x: 382, y: 108,
     biome: '雪山',
+    elevationFt: 1850,
     landingFee: 130,
     unlockedHub: false,
     hubPrice: 210000,
     demand: 1.1,
-    desc: '终年积雪的高原机场，降雪天气多、跑道极滑。'
+    desc: '海拔 1,850 英尺高寒雪山机场，须高进近贴雪面着陆。'
+  },
+  {
+    id: 'golden_oasis',
+    name: '金沙绿洲',
+    region: 'mainland',
+    x: 505, y: 338,
+    biome: '沙漠',
+    elevationFt: 340,
+    landingFee: 125,
+    unlockedHub: false,
+    hubPrice: 195000,
+    demand: 1.14,
+    desc: '大漠深处椰林环抱的奢华绿洲枢纽，昼夜温差显著。'
   },
   {
     id: 'star_metro',
     name: '星海市',
     region: 'mainland',
-    x: 510, y: 210,
+    x: 528, y: 206,
     biome: '都市',
+    elevationFt: 45,
     landingFee: 150,
     unlockedHub: false,
     hubPrice: 280000,
     demand: 1.25,
-    desc: '大陆最繁华的超级都市，适合星辰 600 等大型客机。'
+    desc: '大陆最繁华的超级大都会双跑道空港，星辰 600 旗舰首选航点。'
   },
   {
     id: 'skyline_city',
     name: '天际城',
     region: 'mainland',
-    x: 615, y: 130,
+    x: 618, y: 122,
     biome: '雪山',
+    elevationFt: 1620,
     landingFee: 145,
     unlockedHub: false,
     hubPrice: 260000,
     demand: 1.18,
-    desc: '大陆东北端的高山航空枢纽。'
+    desc: '海拔 1,620 英尺的山岳都市门户，群峰皑皑白雪尽收眼底。'
+  },
+
+  // 雪域高原 · 极境航线 (Highland — 6 airports)
+  {
+    id: 'north_fjord',
+    name: '北境峡湾',
+    region: 'highland',
+    x: 118, y: 185,
+    biome: '海岸',
+    elevationFt: 180,
+    landingFee: 135,
+    unlockedHub: false,
+    hubPrice: 220000,
+    demand: 1.14,
+    desc: '冷冽峡湾入海口机场，海岸冰峰与海风相伴。'
+  },
+  {
+    id: 'pine_pass',
+    name: '松林隘口',
+    region: 'highland',
+    x: 235, y: 295,
+    biome: '森林',
+    elevationFt: 1120,
+    landingFee: 140,
+    unlockedHub: false,
+    hubPrice: 235000,
+    demand: 1.16,
+    desc: '海拔 1,120 英尺针叶松林高原枢纽，常有山谷低雾。'
+  },
+  {
+    id: 'aurora_town',
+    name: '极光镇',
+    region: 'highland',
+    x: 315, y: 116,
+    biome: '雪山',
+    elevationFt: 1450,
+    landingFee: 150,
+    unlockedHub: false,
+    hubPrice: 270000,
+    demand: 1.22,
+    desc: '极夜星空频现的高寒冰雪小镇，夜间进近美轮美奂。'
+  },
+  {
+    id: 'cloud_plateau',
+    name: '云端高原',
+    region: 'highland',
+    x: 455, y: 195,
+    biome: '雪山',
+    elevationFt: 2100,
+    landingFee: 160,
+    unlockedHub: false,
+    hubPrice: 310000,
+    demand: 1.24,
+    desc: '海拔高达 2,100 英尺的高原机场，空气稀薄需更大起飞滑跑速度。'
+  },
+  {
+    id: 'mirage_basin',
+    name: '幻沙盆地',
+    region: 'highland',
+    x: 485, y: 332,
+    biome: '沙漠',
+    elevationFt: 780,
+    landingFee: 145,
+    unlockedHub: false,
+    hubPrice: 250000,
+    demand: 1.18,
+    desc: '高海拔荒漠戈壁盆地机场，丹霞岩壁与金色沙丘交错。'
+  },
+  {
+    id: 'glacier_peak',
+    name: '冰川峰',
+    region: 'highland',
+    x: 608, y: 132,
+    biome: '雪山',
+    elevationFt: 2350,
+    landingFee: 175,
+    unlockedHub: false,
+    hubPrice: 350000,
+    demand: 1.32,
+    desc: '全航网最高海拔（2,350 英尺）极限冰川机场，挑战最苛刻的起降技术。'
   }
 ];
 
@@ -315,8 +479,11 @@ export function getRouteDistanceKm(cityAId, cityBId) {
   const dx = a.x - b.x;
   const dy = a.y - b.y;
   const pxDist = Math.hypot(dx, dy);
-  // Calibrated so Sun City (115,270) -> Wind City (605,270) = 490 px -> 548 km
-  const crossRegionBonus = a.region !== b.region ? 240 : 0;
+  let crossRegionBonus = 0;
+  if (a.region !== b.region) {
+    const pair = [a.region, b.region].sort().join(':');
+    crossRegionBonus = pair === 'archipelago:highland' ? 420 : 240;
+  }
   return Math.round(pxDist * 1.118 + crossRegionBonus);
 }
 

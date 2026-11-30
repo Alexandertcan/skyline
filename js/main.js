@@ -8,9 +8,9 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261130e';
-import { sound } from './audio.js?v=20261130e';
-import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261130e';
+} from './data.js?v=20261130f';
+import { sound } from './audio.js?v=20261130f';
+import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261130f';
 import {
   computeFlightSettlement,
   computeGlideSlopeDots,
@@ -21,8 +21,8 @@ import {
   showRadio,
   startEngines,
   stepFlight
-} from './physics.js?v=20261130e';
-import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261130e';
+} from './physics.js?v=20261130f';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261130f';
 import {
   closeModal,
   openBankModal,
@@ -37,7 +37,7 @@ import {
   openWelfareModal,
   renderOpsCenter,
   showModal
-} from './ui.js?v=20261130e';
+} from './ui.js?v=20261130f';
 
 let state = loadState();
 let currentScreen = 'ops';
@@ -309,18 +309,21 @@ function openFlightPrep(plane, destCity) {
 
   if (rw) {
     windKt = Math.round((Math.random() - 0.35) * 28);
-    const times = ['day', 'day', 'dusk', 'night'];
+    const times = ['dawn', 'day', 'dusk', 'night'];
     timeOfDay = times[Math.floor(Math.random() * times.length)];
     const wRoll = Math.random();
     if (destCity.biome === '雪山' && wRoll < 0.72) {
       weatherType = 'snow';
       wetRunway = true;
-    } else if ((destCity.name === '风城' || destCity.biome === '海岸') && wRoll < 0.52) {
+    } else if ((destCity.name === '风城' || destCity.biome === '海岸' || destCity.biome === '岛屿') && wRoll < 0.52) {
       weatherType = Math.random() < 0.5 ? 'rain' : 'storm';
       wetRunway = true;
-    } else if (wRoll < 0.25) {
+    } else if (wRoll < 0.25 || destCity.biome === '峡谷') {
       weatherType = 'windy';
     }
+  } else {
+    const calmTimes = ['dawn', 'day'];
+    timeOfDay = calmTimes[Math.floor(Math.random() * calmTimes.length)];
   }
 
   activePrep = {
@@ -395,21 +398,26 @@ function renderPrepUI() {
   document.getElementById('prep-fuel-pct').textContent = `${p.totalFuelPct}%`;
   document.getElementById('prep-fuel-cost').textContent = `-${formatMoney(fuelCost)}`;
 
-  // Weather & fees
-  const todLabel = p.timeOfDay === 'day' ? '☀ 白天' : p.timeOfDay === 'dusk' ? '🌇 黄昏' : '🌙 夜晚';
+  // Weather, Elevation & Dynamic Time-of-Day
+  const todNames = { dawn: '🌅 黎明', day: '☀ 白天', dusk: '🌇 黄昏', night: '🌙 夜晚' };
+  const todOrder = ['dawn', 'day', 'dusk', 'night'];
+  const nextTod = todOrder[(todOrder.indexOf(p.timeOfDay) + 1) % todOrder.length];
+  const todLabel = `${todNames[p.timeOfDay] || '☀ 白天'} → ${todNames[nextTod]}`;
+  const elevLabel = `⛰ 机场海拔 ${origin.elevationFt || 0} ft → ${dest.elevationFt || 0} ft`;
   const windLabel = p.windKt >= 0 ? `🌬 顺风 ${p.windKt} 节` : `🌬 逆风 ${Math.abs(p.windKt)} 节`;
   const arriveLabel =
     p.weatherType === 'snow'
-      ? '❄ 抵达时降雪，跑道积雪湿滑'
+      ? '❄ 沿途及抵达降雪，跑道湿滑'
       : p.weatherType === 'storm'
-      ? '⛈ 航路伴随雷暴，抵达有雨'
+      ? '⛈ 沿途可能遇局部雷雨与阵风'
       : p.wetRunway
       ? '🌧 抵达时有雨，跑道湿滑'
       : p.weatherType === 'windy'
       ? '💨 强风切变预警'
-      : '⛅ 抵达时天气晴朗';
+      : '⛅ 沿途气候多变，整体适航';
   document.getElementById('prep-weather-list').innerHTML = `
     <li>${todLabel}</li>
+    <li>${elevLabel}</li>
     <li>${windLabel}</li>
     <li>${arriveLabel}</li>
     ${p.mission ? `<li style="color:#b45309;">🕒 加急任务奖励 +${formatMoney(p.mission.bonus)}</li>` : ''}
@@ -489,8 +497,11 @@ function syncFlightControlsUI() {
     startBtn.classList.add('hidden');
   }
 
-  // Telemetry
-  document.getElementById('hud-altitude').textContent = `${Math.round(sim.altitude).toLocaleString('en-US')} 英尺`;
+  // Telemetry (show barometric altitude + ground clearance AGL when over elevated terrain)
+  const altStr = Math.round(sim.altitude).toLocaleString('en-US');
+  const groundEl = sim.groundElevFt || 0;
+  document.getElementById('hud-altitude').textContent =
+    groundEl >= 60 ? `${altStr} 英尺 (地面 ${groundEl})` : `${altStr} 英尺`;
   const vs = Math.round(sim.vspeed);
   document.getElementById('hud-vspeed').textContent = `${vs > 0 ? '+' : ''}${vs} 英尺/分`;
   document.getElementById('hud-fuel-fill').style.width = `${Math.max(0, Math.min(100, sim.fuel))}%`;
