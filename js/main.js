@@ -8,9 +8,9 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261128c';
-import { sound } from './audio.js?v=20261128c';
-import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261128c';
+} from './data.js?v=20261130d';
+import { sound } from './audio.js?v=20261130d';
+import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261130d';
 import {
   computeFlightSettlement,
   computeGlideSlopeDots,
@@ -20,8 +20,8 @@ import {
   showRadio,
   startEngines,
   stepFlight
-} from './physics.js?v=20261128c';
-import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261128c';
+} from './physics.js?v=20261130d';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261130d';
 import {
   closeModal,
   openBankModal,
@@ -36,7 +36,7 @@ import {
   openWelfareModal,
   renderOpsCenter,
   showModal
-} from './ui.js?v=20261128c';
+} from './ui.js?v=20261130d';
 
 let state = loadState();
 let currentScreen = 'ops';
@@ -591,6 +591,11 @@ function syncFlightControlsUI() {
 
   const sbBtn = document.getElementById('btn-sys-seatbelt');
   sbBtn.className = `sys-circle-btn ${sim.seatbeltOn ? 'active-yellow' : ''}`;
+
+  const uturnBtn = document.getElementById('btn-sys-uturn');
+  if (uturnBtn) {
+    uturnBtn.className = `sys-circle-btn ${sim.headingReversed ? 'active-teal' : 'sys-blue'}`;
+  }
 
   const flapsBtn = document.getElementById('btn-sys-flaps');
   flapsBtn.className = `sys-circle-btn ${sim.flapsOn ? 'active-green' : ''}`;

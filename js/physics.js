@@ -1,6 +1,6 @@
 // 2D Flight Simulation Physics, Events, Weather, and Settlement Logic
 
-import { sound } from './audio.js?v=20261128c';
+import { sound } from './audio.js?v=20261130d';
 
 export function createFlightSession({ plane, model, origin, dest, flightConfig, hiredCrew, mission, settings }) {
   const distKm = flightConfig.distanceKm;
@@ -55,6 +55,8 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
     totalDistKm: distKm,
     traveledKm: 0,
     headingReversed: false,
+    turnAngle: 0, // 0 rad = facing right, Math.PI rad = facing left
+    gearBounce: 0,
     simSpeed: 1,
     paused: false,
     flightTimeSec: 0,
@@ -179,7 +181,6 @@ export function getRemainingKm(sim) {
 
 export function stepFlight(sim, rawDt) {
   if (sim.paused) return;
-  const dt = Math.min(0.05, rawDt) * sim.simSpeed;
 
   // Timers
   if (sim.radioTimer > 0) {
@@ -192,6 +193,22 @@ export function stepFlight(sim, rawDt) {
   }
   if (sim.lightningAlpha > 0) {
     sim.lightningAlpha = Math.max(0, sim.lightningAlpha - rawDt * 2.5);
+  }
+
+  // Smooth visual turnaround animation (plane pivots in place while background stays unchanged)
+  const targetTurn = sim.headingReversed ? Math.PI : 0;
+  if (Math.abs(sim.turnAngle - targetTurn) > 0.001) {
+    const step = Math.min(Math.abs(targetTurn - sim.turnAngle), rawDt * 4.8);
+    sim.turnAngle += Math.sign(targetTurn - sim.turnAngle) * step;
+  } else {
+    sim.turnAngle = targetTurn;
+  }
+
+  // Smooth touchdown gear suspension recovery
+  if (sim.gearBounce > 0.01) {
+    sim.gearBounce *= Math.max(0, 1 - rawDt * 8.5);
+  } else {
+    sim.gearBounce = 0;
   }
 
   // Boarding phase
@@ -216,6 +233,28 @@ export function stepFlight(sim, rawDt) {
 
   if (sim.phase === 'landed') return;
 
+  // Sub-step active flight simulation at high simSpeed so takeoff/landing stay silky smooth
+  const subSteps = Math.max(1, sim.simSpeed || 1);
+  const baseDt = Math.min(0.05, rawDt);
+  const subRawDt = rawDt / subSteps;
+  for (let s = 0; s < subSteps; s++) {
+    if (sim.phase !== 'flight') break;
+    stepFlightSub(sim, baseDt, subRawDt);
+  }
+
+  // Audio ambience & engine update once per rendered frame
+  sound.updateFlightAmbience({
+    thrustPct: sim.thrust,
+    airspeedKt: sim.airspeed,
+    spoilersPct: sim.spoilers,
+    inTurbulence: sim.inTurbulence,
+    inStorm: sim.inStorm,
+    raining: sim.wetRunway && getRemainingKm(sim) < 38,
+    onGround: sim.altitude <= 0.5
+  });
+}
+
+function stepFlightSub(sim, dt, rawDt) {
   // Active flight phase
   sim.flightTimeSec += dt;
   const model = sim.model;
@@ -353,14 +392,14 @@ export function stepFlight(sim, rawDt) {
   }
 
   // Pitch control & autopilot
-  if (sim.altitude <= 2) {
-    // On ground
-    if (sim.pitchInput > 0 && sim.airspeed >= (sim.flapsOn ? 85 : 105)) {
-      sim.pitch = Math.min(16, sim.pitch + 16 * dt);
-    } else if (sim.pitch > 0 && sim.airspeed < 85) {
-      sim.pitch = Math.max(0, sim.pitch - 25 * dt);
+  if (sim.altitude <= 0.15) {
+    // On runway: smooth rotation & nosewheel derotation
+    if (sim.pitchInput > 0 && sim.airspeed >= (sim.flapsOn ? 82 : 100)) {
+      sim.pitch = Math.min(16, sim.pitch + 15 * dt);
+    } else if (sim.pitch > 0 && sim.airspeed < 82) {
+      sim.pitch = Math.max(0, sim.pitch - 11 * dt);
     } else if (sim.pitchInput <= 0) {
-      sim.pitch = Math.max(0, sim.pitch - 28 * dt);
+      sim.pitch = Math.max(0, sim.pitch - 12 * dt);
     }
   } else {
     // Airborne
@@ -397,8 +436,8 @@ export function stepFlight(sim, rawDt) {
   const baseDrag = 0.072 + flapDrag + gearDrag + spoilerDrag;
   const dragDecel = sim.airspeed * baseDrag;
   const pitchGravity = Math.sin((sim.pitch * Math.PI) / 180) * 18;
-  const groundBrakeDecel = sim.altitude <= 2 && sim.brakesOn ? (sim.wetRunway ? 18 : 34) : 0;
-  const groundFriction = sim.altitude <= 2 ? 2.5 : 0;
+  const groundBrakeDecel = sim.altitude <= 0.5 && sim.brakesOn ? (sim.wetRunway ? 18 : 34) : 0;
+  const groundFriction = sim.altitude <= 0.5 ? 2.5 : 0;
 
   const netAccel = thrustAccel - dragDecel - pitchGravity - groundBrakeDecel - groundFriction;
   sim.airspeed = Math.max(0, Math.min(520, sim.airspeed + netAccel * dt));
@@ -407,20 +446,19 @@ export function stepFlight(sim, rawDt) {
   const currentStall = sim.flapsOn ? model.flapStallSpeed : model.stallSpeed;
   const isStalling = sim.altitude > 20 && sim.airspeed < currentStall;
 
-  if (sim.altitude <= 2) {
-    // On ground: liftoff check
-    const rotateSpeed = sim.flapsOn ? 92 : 112;
-    if (sim.airspeed >= rotateSpeed && sim.pitch > 2.2) {
-      sim.altitude = 5;
-      sim.vspeed = 450;
-      if (!sim.hasTakenOff) {
-        sim.hasTakenOff = true;
-        showRadio(sim, '起飞了!', 2.8);
-        sound.playChime();
-      }
+  if (sim.altitude <= 0.15) {
+    // On ground: continuous liftoff transition without vertical jump
+    const rotateSpeed = sim.flapsOn ? 88 : 108;
+    if (sim.airspeed >= rotateSpeed && sim.pitch > 1.8) {
+      const liftTargetVs = Math.max(
+        60,
+        sim.airspeed * Math.sin((sim.pitch * Math.PI) / 180) * 95 * model.climbRateFactor + (sim.flapsOn ? 180 : 0)
+      );
+      sim.vspeed += (liftTargetVs - sim.vspeed) * Math.min(1, dt * 4.5);
+      sim.altitude += (sim.vspeed / 60) * dt;
     } else {
       sim.altitude = 0;
-      sim.vspeed = 0;
+      sim.vspeed += (0 - sim.vspeed) * Math.min(1, dt * 10);
     }
   } else {
     // Airborne vertical speed (ft/min)
@@ -451,6 +489,12 @@ export function stepFlight(sim, rawDt) {
     sim.altitude = Math.min(16000, sim.altitude);
   }
 
+  if (sim.altitude >= 6 && !sim.hasTakenOff) {
+    sim.hasTakenOff = true;
+    showRadio(sim, '起飞了!', 2.8);
+    sound.playChime();
+  }
+
   // Overspeed check
   const maxSafe = sim.gearDown || sim.flapsOn ? 235 : model.maxSpeed;
   if (sim.altitude > 10 && sim.airspeed > maxSafe) {
@@ -476,17 +520,6 @@ export function stepFlight(sim, rawDt) {
   }
 
   const remKm = getRemainingKm(sim);
-
-  // Audio ambience & engine update
-  sound.updateFlightAmbience({
-    thrustPct: sim.thrust,
-    airspeedKt: sim.airspeed,
-    spoilersPct: sim.spoilers,
-    inTurbulence: sim.inTurbulence,
-    inStorm: sim.inStorm,
-    raining: sim.wetRunway && remKm < 38,
-    onGround: sim.altitude <= 2
-  });
 
   // Contextual Radio & Cabin Logic
   updateCalloutsAndCabin(sim, dt, rawDt, remKm);
@@ -651,20 +684,23 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm) {
 
 function handleGroundContact(sim, remKm) {
   sim.altitude = 0;
+  if (sim.vspeed < 0) sim.vspeed = 0;
 
   // Before takeoff: still on departure runway
   if (!sim.hasTakenOff) {
+    sim.vspeed = 0;
     if (sim.traveledKm > 4.5) {
       triggerCrash(sim, '起飞滑跑冲出跑道');
     }
     return;
   }
 
-  // Landed back at or at destination runway zone
-  const inRunwayZone = remKm <= 3.2 && remKm >= -1.2;
+  // Signed distance to target runway (handles overshoot even after U-turn return)
+  const signedRemKm = sim.headingReversed ? sim.traveledKm : sim.totalDistKm - sim.traveledKm;
+  const inRunwayZone = signedRemKm <= 3.2 && signedRemKm >= -1.2;
 
   if (!inRunwayZone) {
-    triggerCrash(sim, remKm > 3.2 ? '未抵达跑道提前坠地' : '冲出跑道末端');
+    triggerCrash(sim, signedRemKm > 3.2 ? '未抵达跑道提前坠地' : '冲出跑道末端');
     return;
   }
 
@@ -672,6 +708,8 @@ function handleGroundContact(sim, remKm) {
     sim.touchdownRecorded = true;
     sim.touchdownSpeed = Math.round(sim.airspeed);
     sim.touchdownSinkRate = Math.round(Math.abs(sim.vspeed));
+    sim.gearBounce = Math.min(7, Math.max(1.5, sim.touchdownSinkRate / 210));
+    sim.vspeed = 0;
 
     if (!sim.gearDown) {
       triggerCrash(sim, '未放下起落架');
@@ -700,7 +738,7 @@ function handleGroundContact(sim, remKm) {
   }
 
   // Rolling out on destination runway
-  if (remKm < -1.2) {
+  if (signedRemKm < -1.2) {
     triggerCrash(sim, '着陆后刹车不及冲出跑道');
     return;
   }

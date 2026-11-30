@@ -1,6 +1,6 @@
 // High-DPI Canvas Renderers: 5 Themes, Detailed Aircraft Modeling, HiDPI Cabin, Instruments, Radar, and Workshop
 
-import { getRemainingKm } from './physics.js?v=20261128c';
+import { getRemainingKm } from './physics.js?v=20261130d';
 
 function ensureHiDPI(canvas, logicalW, logicalH) {
   const dpr = Math.max(2, window.devicePixelRatio || 1);
@@ -166,8 +166,16 @@ function renderWorldCanvas(sim, canvas) {
     }
   }
 
-  // Ground Y offset
-  const groundScreenY = h * 0.75 + sim.altitude * 0.22;
+  // Smooth ground & camera Y tracking (zero snap on liftoff or touchdown)
+  const isDouble = sim.model.decks === 2;
+  const isFalcon = sim.model.id === 'falcon8';
+  const fuseH = isDouble ? 17 : isFalcon ? 9.5 : 12.5;
+  const planeScale = sim.model.lengthScale * 1.06;
+  const wheelClearance = (fuseH + 15.4) * planeScale;
+
+  const alt = Math.max(0, sim.altitude);
+  const camBlend = 1 - Math.exp(-alt / 260);
+  const groundScreenY = h * 0.75 + alt * 0.32;
 
   // Volumetric clouds
   drawCloudLayers(ctx, w, h, sim, groundScreenY, pal);
@@ -182,21 +190,25 @@ function renderWorldCanvas(sim, canvas) {
     drawWeatherEffects(ctx, w, h, sim, theme);
   }
 
-  // Plane position
+  // Plane position smoothly blends from runway wheels-on-tarmac to airborne cruise height
   const planeX = w * 0.42;
-  const planeY = sim.altitude <= 2 ? groundScreenY - 21 : h * 0.50;
+  const planeGroundY = h * 0.75 - wheelClearance;
+  const planeY = planeGroundY * (1 - camBlend) + h * 0.50 * camBlend + (sim.gearBounce || 0);
 
   // Contrails at cruise altitude
   if (sim.altitude > 1800 && sim.airspeed > 190 && sim.phase === 'flight') {
+    const faceDir = Math.cos(sim.turnAngle || 0) >= 0 ? 1 : -1;
+    const tailStart = planeX - faceDir * 28;
+    const tailEnd = planeX - faceDir * 320;
     ctx.save();
-    const trailGrad = ctx.createLinearGradient(planeX - 320, planeY, planeX - 24, planeY);
+    const trailGrad = ctx.createLinearGradient(tailEnd, planeY, tailStart, planeY);
     trailGrad.addColorStop(0, 'rgba(255,255,255,0)');
     trailGrad.addColorStop(1, 'rgba(255,255,255,0.52)');
     ctx.strokeStyle = trailGrad;
     ctx.lineWidth = sim.model.decks === 2 ? 6.5 : 3.8;
     ctx.beginPath();
-    ctx.moveTo(planeX - 320, planeY + Math.sin((sim.pitch * Math.PI) / 180) * 70);
-    ctx.lineTo(planeX - 28, planeY + 4);
+    ctx.moveTo(tailEnd, planeY + Math.sin((sim.pitch * Math.PI) / 180) * 70);
+    ctx.lineTo(tailStart, planeY + 4);
     ctx.stroke();
     ctx.restore();
   }
@@ -887,9 +899,11 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
 function drawFlightPlane(ctx, x, y, sim, theme) {
   ctx.save();
   ctx.translate(x, y);
-  ctx.rotate((-sim.pitch * Math.PI) / 180);
   const scale = sim.model.lengthScale * 1.06;
-  ctx.scale(scale, scale);
+  const faceCos = Math.cos(sim.turnAngle || 0);
+  const turnScaleX = Math.abs(faceCos) < 0.08 ? (faceCos >= 0 ? 0.08 : -0.08) : faceCos;
+  ctx.scale(turnScaleX * scale, scale);
+  ctx.rotate((-sim.pitch * Math.PI) / 180);
   drawAircraftGeometry(ctx, sim.model, {
     gearAnim: sim.gearAnim,
     flapsOn: sim.flapsOn,
