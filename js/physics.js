@@ -1,6 +1,6 @@
 // 2D Flight Simulation Physics, Events, Weather, and Settlement Logic
 
-import { sound } from './audio.js?v=20261130f';
+import { sound } from './audio.js?v=20261130g';
 
 const TOD_CYCLE = ['dawn', 'day', 'dusk', 'night'];
 
@@ -214,6 +214,8 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
     touchdownSpeed: 0,
     touchdownSinkRate: 0,
     touchdownRecorded: false,
+    landedAtOrigin: false,
+    fieldLanding: false,
     crashReason: '',
     crashTimer: 0,
     smokeParticles: [],
@@ -244,10 +246,8 @@ export function showWarning(sim, text, duration = 1.8) {
 }
 
 export function getSignedRemainingKm(sim) {
-  if (!sim.headingReversed) {
-    return sim.totalDistKm - sim.traveledKm;
-  }
-  return sim.traveledKm;
+  // Always measured relative to fixed destination endpoint (origin -> dest never swap)
+  return sim.totalDistKm - sim.traveledKm;
 }
 
 export function getRemainingKm(sim) {
@@ -617,15 +617,18 @@ function stepFlightSub(sim, dt, rawDt) {
   const baseDrag = 0.072 + flapDrag + gearDrag + spoilerDrag;
   const dragDecel = sim.airspeed * baseDrag;
   const pitchGravity = Math.sin((sim.pitch * Math.PI) / 180) * 18;
-  const groundBrakeDecel = aglFt <= 0.5 && sim.brakesOn ? (sim.wetRunway ? 18 : 34) : 0;
-  const groundFriction = aglFt <= 0.5 ? 2.5 : 0;
+  const groundBrakeDecel =
+    aglFt <= 0.5
+      ? (sim.brakesOn ? (sim.wetRunway ? 22 : 36) : sim.touchdownRecorded ? 10 : 0)
+      : 0;
+  const groundFriction = aglFt <= 0.5 ? 2.8 : 0;
 
   const netAccel = thrustAccel - dragDecel - pitchGravity - groundBrakeDecel - groundFriction;
   sim.airspeed = Math.max(0, Math.min(520, sim.airspeed + netAccel * dt));
 
-  // Stall & Lift
+  // Stall & Lift (soften low-altitude stall sink below 180 ft AGL so slowing down to land feels gentle!)
   const currentStall = sim.flapsOn ? model.flapStallSpeed : model.stallSpeed;
-  const isStalling = aglFt > 20 && sim.airspeed < currentStall;
+  const isStalling = aglFt > 25 && sim.airspeed < currentStall;
 
   if (aglFt <= 0.15) {
     // On ground: continuous liftoff transition relative to airport elevation
@@ -651,18 +654,28 @@ function stepFlightSub(sim, dt, rawDt) {
 
     if (isStalling) {
       const deficit = currentStall - sim.airspeed;
-      targetVs -= deficit * 65 + 750;
-      sim.pitch = Math.max(-18, sim.pitch - 8 * dt);
-      sim.stallWarnCooldown -= rawDt;
-      if (sim.stallWarnCooldown <= 0) {
-        showWarning(sim, '失速!', 1.2);
-        sound.playStallAlert();
-        sim.stallWarnCooldown = 1.4;
+      if (aglFt < 180) {
+        // Near runway: gentle flare sink instead of sudden meteorite drop when slowing down to land
+        targetVs = Math.min(targetVs, -Math.min(580, 220 + deficit * 8));
+      } else {
+        targetVs -= deficit * 42 + 480;
+        sim.pitch = Math.max(-18, sim.pitch - 6 * dt);
+        sim.stallWarnCooldown -= rawDt;
+        if (sim.stallWarnCooldown <= 0) {
+          showWarning(sim, '失速!', 1.2);
+          sound.playStallAlert();
+          sim.stallWarnCooldown = 1.4;
+        }
       }
     }
 
     if (sim.inTurbulence) {
       targetVs += Math.sin(sim.flightTimeSec * 7.2) * (sim.inStorm ? 550 : 220);
+    }
+
+    // Soft aerodynamic ground-effect cushion near runway for easier, smoother landings
+    if (aglFt < 48 && targetVs < -380 && sim.pitch > -5) {
+      targetVs *= 0.78;
     }
 
     sim.vspeed += (targetVs - sim.vspeed) * Math.min(1, dt * 3.0);
@@ -678,6 +691,13 @@ function stepFlightSub(sim, dt, rawDt) {
     sound.playChime();
   }
 
+  // Helpful auto-gear deployment on final descent if player forgot
+  if (sim.hasTakenOff && sim.aglFt > 5 && sim.aglFt < 180 && sim.vspeed < -40 && !sim.gearDown) {
+    sim.gearDown = true;
+    sound.playGearHydraulic();
+    showRadio(sim, '副驾驶: 已自动为您放下起落架', 3.0);
+  }
+
   // Overspeed check
   const maxSafe = sim.gearDown || sim.flapsOn ? 235 : model.maxSpeed;
   if (sim.aglFt > 10 && sim.airspeed > maxSafe) {
@@ -689,18 +709,13 @@ function stepFlightSub(sim, dt, rawDt) {
     }
   }
 
-  // Distance progression (1 km = 220 world px; synced 1:1 with runway markings)
+  // Velocity vector along fixed 1D route (reverses cleanly when turned around in mid-air)
   const effectiveWind = sim.headingReversed ? -sim.windKt : sim.windKt;
   const groundSpeed = Math.max(0, sim.airspeed + effectiveWind * 0.45);
   const kmPerSec = groundSpeed * 0.0076;
-  const deltaKm = kmPerSec * dt;
-  sim.xWorldPx += deltaKm * 220;
-
-  if (!sim.headingReversed) {
-    sim.traveledKm += deltaKm;
-  } else {
-    sim.traveledKm -= deltaKm;
-  }
+  const velDir = sim.headingReversed ? -1 : 1;
+  sim.traveledKm += velDir * kmPerSec * dt;
+  sim.xWorldPx = sim.traveledKm * 220;
   sim.maxTraveledKm = Math.max(sim.maxTraveledKm || 0, sim.traveledKm);
 
   const signedRemKm = getSignedRemainingKm(sim);
@@ -810,17 +825,17 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm, aglFt = sim.altitude) {
   }
 
   // Sink rate & GPWS Terrain Pull Up warnings near ground / mountain ridges (uses AGL)
-  if (sim.hasTakenOff && aglFt > 20 && aglFt < 1200 && sim.vspeed < -1450) {
+  if (sim.hasTakenOff && aglFt > 20 && aglFt < 900 && sim.vspeed < -2200) {
     sim.terrainWarnCooldown -= rawDt;
     if (sim.terrainWarnCooldown <= 0) {
-      showWarning(sim, 'TERRAIN! PULL UP! 立即拉起机头!', 2.2);
+      showWarning(sim, 'TERRAIN! PULL UP! 注意降低下降率!', 2.2);
       sound.playTerrainPullUp();
       sim.terrainWarnCooldown = 2.6;
     }
-  } else if (sim.hasTakenOff && aglFt > 20 && aglFt < 2200 && sim.vspeed < -1650) {
+  } else if (sim.hasTakenOff && aglFt > 20 && aglFt < 1800 && sim.vspeed < -2400) {
     sim.sinkWarnCooldown -= rawDt;
     if (sim.sinkWarnCooldown <= 0) {
-      showRadio(sim, '副驾驶: 下降太快! 抬高机头!', 2.4);
+      showRadio(sim, '副驾驶: 垂直速度偏大，可略微抬头减速', 2.4);
       sound.playSinkRate();
       sim.sinkWarnCooldown = 2.8;
     }
@@ -872,21 +887,12 @@ function handleGroundContact(sim, remKm, groundElevFt = 0) {
   sim.aglFt = 0;
   if (sim.vspeed < 0) sim.vspeed = 0;
 
-  // Before takeoff: still on 10 km departure runway [-0.8 .. 9.2 km]
+  // Before takeoff: still on departure runway
   if (!sim.hasTakenOff) {
     sim.vspeed = 0;
-    if (sim.traveledKm > 9.2) {
+    if (sim.traveledKm > 9.5) {
       triggerCrash(sim, '起飞滑跑冲出跑道');
     }
-    return;
-  }
-
-  // Signed distance to target 10 km runway [-1.0 .. +9.0 km] (handles overshoot even after U-turn return)
-  const signedRemKm = sim.headingReversed ? sim.traveledKm : sim.totalDistKm - sim.traveledKm;
-  const inRunwayZone = signedRemKm <= 9.0 && signedRemKm >= -1.0;
-
-  if (!inRunwayZone) {
-    triggerCrash(sim, signedRemKm > 9.0 ? '未抵达跑道提前坠地' : '冲出跑道末端');
     return;
   }
 
@@ -894,41 +900,49 @@ function handleGroundContact(sim, remKm, groundElevFt = 0) {
     sim.touchdownRecorded = true;
     sim.touchdownSpeed = Math.round(sim.airspeed);
     sim.touchdownSinkRate = impactVs;
-    sim.gearBounce = Math.min(7, Math.max(1.5, impactVs / 210));
+    sim.gearBounce = Math.min(7, Math.max(1.5, impactVs / 280));
+
+    // Only horizontal (>280 kt) or vertical (>2,600 / 2,900 ft/min) overspeed causes a crash!
+    const maxSpeed = 280;
+    const maxSink = sim.hasCaptain ? 2900 : 2600;
+    if (sim.touchdownSpeed > maxSpeed || sim.touchdownSinkRate > maxSink) {
+      const reason =
+        sim.touchdownSpeed > maxSpeed
+          ? `水平接地超速 (${sim.touchdownSpeed} > ${maxSpeed} 节)`
+          : `垂直接地超速 (${sim.touchdownSinkRate} > ${maxSink} 英尺/分)`;
+      triggerCrash(sim, reason);
+      return;
+    }
 
     if (!sim.gearDown) {
-      triggerCrash(sim, '未放下起落架');
-      return;
+      sim.gearDown = true;
     }
 
-    const maxSink = sim.hasCaptain ? 1680 : 1520;
-    if (sim.touchdownSinkRate > maxSink || sim.touchdownSpeed > 220) {
-      triggerCrash(sim, '触地冲击过大');
-      return;
-    }
+    const destDist = sim.totalDistKm - sim.traveledKm;
+    const atDest = destDist >= -4 && destDist <= 14;
+    const atOrigin = sim.traveledKm >= -4 && sim.traveledKm <= 14;
+    sim.landedAtOrigin = !atDest && atOrigin;
+    sim.fieldLanding = !atDest && !atOrigin;
 
     if (!sim.seatbeltOn) {
-      const unbeltHurt = Math.max(1, Math.round(sim.passengers * 0.25));
+      const unbeltHurt = Math.max(1, Math.round(sim.passengers * 0.15));
       sim.injuredPax = Math.min(sim.passengers, sim.injuredPax + unbeltHurt);
-      sim.satisfaction = Math.max(0, sim.satisfaction - 35);
-      showRadio(sim, `${unbeltHurt} 名乘客受伤·地点: 着陆阶段! 安全带指示灯未打开`, 4.0);
-    } else if (sim.touchdownSinkRate > 1050) {
-      sim.satisfaction = Math.max(0, sim.satisfaction - 15);
-      showRadio(sim, '重着陆! 请开启刹车与扰流板减速', 3.5);
+      sim.satisfaction = Math.max(0, sim.satisfaction - 20);
+      showRadio(sim, `${unbeltHurt} 名乘客磕碰·安全带未扣! 正在减速停机`, 4.0);
+    } else if (sim.fieldLanding) {
+      sim.satisfaction = Math.max(45, sim.satisfaction - 12);
+      showRadio(sim, '安全接地! 正在刹车减速完成降落', 3.5);
+    } else if (sim.touchdownSinkRate > 1650) {
+      sim.satisfaction = Math.max(55, sim.satisfaction - 10);
+      showRadio(sim, '重着陆已安全接地! 正在刹车停稳', 3.5);
     } else {
-      showRadio(sim, '平稳接地! 请刹车停稳飞机', 3.5);
+      showRadio(sim, '平稳接地! 正在刹车停稳飞机', 3.5);
     }
     sound.playTouchdownChirp();
     sound.playChime();
   }
 
-  // Rolling out on destination runway
-  if (signedRemKm < -1.2) {
-    triggerCrash(sim, '着陆后刹车不及冲出跑道');
-    return;
-  }
-
-  if (sim.airspeed <= 18) {
+  if (sim.airspeed <= 28) {
     sim.phase = 'landed';
     sound.stopAllLoops();
     sound.playSuccess();
@@ -985,9 +999,10 @@ export function startEngines(sim) {
 }
 
 export function computeGlideSlopeDots(sim) {
-  const remKm = getRemainingKm(sim);
+  const aimOrigin = sim.headingReversed && sim.traveledKm < 95 && sim.totalDistKm - sim.traveledKm > 95;
+  const remKm = aimOrigin ? Math.max(0, sim.traveledKm) : getRemainingKm(sim);
   if (remKm <= 0.1 || remKm > 95) return null;
-  const targetCity = sim.headingReversed ? sim.origin : sim.dest;
+  const targetCity = aimOrigin ? sim.origin : sim.dest;
   const targetElev = targetCity.elevationFt || 0;
   const idealAlt = targetElev + remKm * 165; // ~3 degree glide path to runway elevation
   const diff = sim.altitude - idealAlt;
@@ -1002,8 +1017,8 @@ export function computeGlideSlopeDots(sim) {
 
 export function computeFlightSettlement(sim) {
   const crashed = sim.phase === 'crashed';
-  const landedCity = sim.headingReversed ? sim.origin : sim.dest;
-  const isDivert = sim.headingReversed;
+  const isDivert = Boolean(sim.landedAtOrigin);
+  const landedCity = isDivert ? sim.origin : sim.dest;
 
   if (crashed) {
     const injuryCost = sim.injuredPax * 800;
@@ -1056,15 +1071,15 @@ export function computeFlightSettlement(sim) {
     sim.landingFee;
 
   let smoothness = '平稳着陆';
-  if (sim.touchdownSinkRate < 550) smoothness = '完美着陆';
-  else if (sim.touchdownSinkRate > 1050) smoothness = '重着陆';
+  if (sim.touchdownSinkRate < 850) smoothness = '完美着陆';
+  else if (sim.touchdownSinkRate > 1650) smoothness = '重着陆';
 
   const sat = Math.round(sim.satisfaction);
   const repGain = isDivert
     ? 2
     : Math.max(1, Math.round((sat / 100) * 10 + (smoothness === '完美着陆' ? 4 : 1)));
 
-  const wear = smoothness === '重着陆' ? 14 : 6;
+  const wear = sim.fieldLanding ? 14 : smoothness === '重着陆' ? 12 : 6;
 
   return {
     crashed: false,

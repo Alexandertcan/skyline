@@ -1,6 +1,6 @@
 // High-DPI Canvas Renderers: Dynamic Sky/Terrain/Weather Progression, Biome-Specific Airports, Detailed Aircraft & HiDPI HUD
 
-import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261130f';
+import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261130g';
 
 function ensureHiDPI(canvas, logicalW, logicalH) {
   const dpr = Math.max(2, window.devicePixelRatio || 1);
@@ -545,40 +545,26 @@ function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, pal, env) {
     }
   }
 
-  // Finite 10 km Departure & Arrival Airports (exact 220 px = 1 km, 2,200 px = 10 km)
+  // Fixed 1D World Airports: origin sits at [-0.8 .. 9.2 km], dest sits at [totalDistKm - 9.0 .. totalDistKm + 1.0 km]
   const RW_PX_PER_KM = 220;
   const planeX = w * 0.42;
   const signedRem = getSignedRemainingKm(sim);
   const lit = pal.lit;
 
-  const drawDep = !sim.hasTakenOff ||
-    (!sim.headingReversed && sim.traveledKm < 16) ||
-    (sim.headingReversed && (sim.maxTraveledKm || 0) <= 11 && sim.traveledKm < 16);
-
-  if (drawDep) {
-    const depStartX = planeX + (-0.8 - sim.traveledKm) * RW_PX_PER_KM;
-    const depEndX = planeX + (9.2 - sim.traveledKm) * RW_PX_PER_KM;
-    if (depEndX > -220 && depStartX < w + 220) {
-      drawPlateauFoundation(ctx, depStartX, depEndX, groundY, sim.origin.elevationFt || 0, sim.origin.biome);
-      drawAirportComplex(ctx, depStartX + 275, groundY, lit, theme, sim.origin.name, sim.origin.biome, sim.origin.elevationFt || 0);
-      drawFiniteRunway(ctx, depStartX, depEndX, groundY, sim, theme, false);
-    }
+  const depStartX = planeX + (-0.8 - sim.traveledKm) * RW_PX_PER_KM;
+  const depEndX = planeX + (9.2 - sim.traveledKm) * RW_PX_PER_KM;
+  if (depEndX > -280 && depStartX < w + 280) {
+    drawPlateauFoundation(ctx, depStartX, depEndX, groundY, sim.origin.elevationFt || 0, sim.origin.biome);
+    drawAirportComplex(ctx, depStartX + 275, groundY, lit, theme, sim.origin.name, sim.origin.biome, sim.origin.elevationFt || 0);
+    drawFiniteRunway(ctx, depStartX, depEndX, groundY, sim, theme, false);
   }
 
-  const drawArr = sim.hasTakenOff &&
-    signedRem > -9 &&
-    signedRem < 18 &&
-    !(sim.headingReversed && (sim.maxTraveledKm || 0) <= 11);
-
-  if (drawArr) {
-    const arrStartX = planeX + (signedRem - 9.0) * RW_PX_PER_KM;
-    const arrEndX = planeX + (signedRem + 1.0) * RW_PX_PER_KM;
-    if (arrEndX > -260 && arrStartX < w + 260) {
-      const targetCity = sim.headingReversed ? sim.origin : sim.dest;
-      drawPlateauFoundation(ctx, arrStartX, arrEndX, groundY, targetCity.elevationFt || 0, targetCity.biome);
-      drawAirportComplex(ctx, arrStartX + 980, groundY, lit, theme, targetCity.name, targetCity.biome, targetCity.elevationFt || 0);
-      drawFiniteRunway(ctx, arrStartX, arrEndX, groundY, sim, theme, true);
-    }
+  const arrStartX = planeX + (signedRem - 9.0) * RW_PX_PER_KM;
+  const arrEndX = planeX + (signedRem + 1.0) * RW_PX_PER_KM;
+  if (arrEndX > -280 && arrStartX < w + 280) {
+    drawPlateauFoundation(ctx, arrStartX, arrEndX, groundY, sim.dest.elevationFt || 0, sim.dest.biome);
+    drawAirportComplex(ctx, arrStartX + 980, groundY, lit, theme, sim.dest.name, sim.dest.biome, sim.dest.elevationFt || 0);
+    drawFiniteRunway(ctx, arrStartX, arrEndX, groundY, sim, theme, true);
   }
 }
 
@@ -1571,18 +1557,19 @@ function renderRadar(sim, canvas) {
 
   ctx.fillStyle = '#22c55e';
   ctx.font = 'bold 13px sans-serif';
-  ctx.fillText('✈', 8, h * 0.56);
+  ctx.fillText(sim.headingReversed ? '◀✈' : '✈', 6, h * 0.56);
   ctx.fillStyle = '#4ade80';
   ctx.font = 'bold 10px sans-serif';
   ctx.fillText('雷达', w - 28, 12);
 
   ctx.fillStyle = signedRem < 0 ? '#fbbf24' : '#e2e8f0';
   ctx.font = '10px sans-serif';
+  const dirTag = sim.headingReversed ? ' (反向)' : '';
   const radarLabel = !sim.hasTakenOff
     ? `跑道 ${Math.max(0, 9.2 - sim.traveledKm).toFixed(1)} 公里`
     : signedRem < 0
-    ? `已飞越 +${Math.abs(signedRem).toFixed(1)} 公里`
-    : `距跑道 ${Math.round(signedRem)} 公里`;
+    ? `已飞越 +${Math.abs(signedRem).toFixed(1)} 公里${dirTag}`
+    : `距终点 ${Math.round(signedRem)} 公里${dirTag}`;
   ctx.fillText(radarLabel, 28, 12);
 }
 

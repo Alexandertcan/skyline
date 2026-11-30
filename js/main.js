@@ -8,9 +8,9 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261130f';
-import { sound } from './audio.js?v=20261130f';
-import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261130f';
+} from './data.js?v=20261130g';
+import { sound } from './audio.js?v=20261130g';
+import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261130g';
 import {
   computeFlightSettlement,
   computeGlideSlopeDots,
@@ -21,8 +21,8 @@ import {
   showRadio,
   startEngines,
   stepFlight
-} from './physics.js?v=20261130f';
-import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261130f';
+} from './physics.js?v=20261130g';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261130g';
 import {
   closeModal,
   openBankModal,
@@ -37,7 +37,7 @@ import {
   openWelfareModal,
   renderOpsCenter,
   showModal
-} from './ui.js?v=20261130f';
+} from './ui.js?v=20261130g';
 
 let state = loadState();
 let currentScreen = 'ops';
@@ -506,25 +506,29 @@ function syncFlightControlsUI() {
   document.getElementById('hud-vspeed').textContent = `${vs > 0 ? '+' : ''}${vs} 英尺/分`;
   document.getElementById('hud-fuel-fill').style.width = `${Math.max(0, Math.min(100, sim.fuel))}%`;
 
-  const origName = sim.headingReversed ? sim.dest.name : sim.origin.name;
-  const destName = sim.headingReversed ? sim.origin.name : sim.dest.name;
-  document.getElementById('hud-route-cities').textContent = `${origName} → ${destName}`;
+  // Route bar endpoints ALWAYS stay fixed (origin -> dest); turnaround flips plane heading & velocity
+  document.getElementById('hud-route-cities').textContent = `${sim.origin.name} → ${sim.dest.name}`;
 
   const signedRemKm = getSignedRemainingKm(sim);
-  const rawProgress = sim.headingReversed
-    ? ((sim.totalDistKm - signedRemKm) / Math.max(1, sim.totalDistKm)) * 100
-    : (sim.traveledKm / Math.max(1, sim.totalDistKm)) * 100;
+  const rawProgress = (sim.traveledKm / Math.max(1, sim.totalDistKm)) * 100;
   const fillPct = Math.max(0, Math.min(100, rawProgress));
-  const markerPct = Math.max(0, Math.min(99, rawProgress));
+  const markerPct = Math.max(1, Math.min(99, rawProgress));
 
   const fillEl = document.getElementById('hud-route-fill');
   fillEl.style.width = `${fillPct}%`;
   fillEl.style.background = signedRemKm < 0 ? 'linear-gradient(90deg, #f59e0b, #ef4444)' : '';
-  document.getElementById('hud-route-marker').style.left = `${markerPct}%`;
+  const markerEl = document.getElementById('hud-route-marker');
+  markerEl.style.left = `${markerPct}%`;
+  markerEl.style.transform = sim.headingReversed
+    ? 'translate(-50%, -50%) scaleX(-1)'
+    : 'translate(-50%, -50%)';
   const distEl = document.getElementById('hud-dist-rem');
   if (signedRemKm < 0) {
     const over = Math.abs(signedRemKm);
     distEl.textContent = `超出 +${over < 10 ? over.toFixed(1) : Math.round(over)} 公里`;
+    distEl.style.color = '#fbbf24';
+  } else if (sim.traveledKm < 0) {
+    distEl.textContent = `距终点 ${Math.round(signedRemKm)} 公里`;
     distEl.style.color = '#fbbf24';
   } else {
     distEl.textContent = `${Math.round(signedRemKm)} 公里`;
@@ -1000,8 +1004,11 @@ function initEventHandlers() {
     if (!activeFlight || !activeFlight.hasTakenOff) return;
     activeFlight.headingReversed = !activeFlight.headingReversed;
     sound.playChime();
-    const target = activeFlight.headingReversed ? activeFlight.origin.name : activeFlight.dest.name;
-    showRadio(activeFlight, `已掉头，当前飞往 ${target}`, 3.8);
+    showRadio(
+      activeFlight,
+      activeFlight.headingReversed ? '已空中掉头，飞机朝左反向飞行' : '已调转机头，恢复朝右正向飞行',
+      3.8
+    );
   };
   document.getElementById('btn-sys-brake').onclick = () => {
     if (!activeFlight) return;
