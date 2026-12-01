@@ -1,6 +1,6 @@
 // High-DPI Canvas Renderers: Dynamic Sky/Terrain/Weather Progression, Biome-Specific Airports, Detailed Aircraft & HiDPI HUD
 
-import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261130g';
+import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261201a';
 
 function ensureHiDPI(canvas, logicalW, logicalH) {
   const dpr = Math.max(2, window.devicePixelRatio || 1);
@@ -256,7 +256,8 @@ function renderWorldCanvas(sim, canvas) {
   // Smooth ground & camera Y tracking (relative to local terrain/airport elevation!)
   const isDouble = sim.model.decks === 2;
   const isFalcon = sim.model.id === 'falcon8';
-  const fuseH = isDouble ? 17 : isFalcon ? 9.5 : 12.5;
+  const isConcorde = sim.model.id === 'concorde';
+  const fuseH = isDouble ? 17 : isFalcon || isConcorde ? 9.5 : 12.5;
   const planeScale = sim.model.lengthScale * 1.06;
   const wheelClearance = (fuseH + 15.4) * planeScale;
 
@@ -1126,17 +1127,35 @@ function drawWeatherEffects(ctx, w, h, sim, biome, hasSnow, hasRain) {
 function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoilers = 0, thrust = 0, lightsOn = false, phase = 'flight', theme = 'coast' }) {
   const isFalcon = model.id === 'falcon8';
   const isProp = model.id === 'seagull24';
+  const isConcorde = model.id === 'concorde';
+  const isDc10 = model.id === 'dc10';
+  const isB747 = model.id === 'b747';
+  const isA350 = model.id === 'a350';
   const isDouble = model.decks === 2;
-  const fuseH = isDouble ? 17 : isFalcon ? 9.5 : 12.5;
+  const fuseH = isDouble ? 17 : isFalcon || isConcorde ? 9.5 : 12.5;
+
+  const liveryPalette = {
+    seagull24: ['#0f766e', '#14b8a6'],
+    lark120: ['#1e3a5f', '#2563eb'],
+    b737: ['#0369a1', '#0ea5e9'],
+    a320: ['#3730a3', '#6366f1'],
+    pegasus320: ['#6d28d9', '#8b5cf6'],
+    dc10: ['#991b1b', '#dc2626'],
+    a350: ['#0f172a', '#334155'],
+    b747: ['#1e40af', '#2563eb'],
+    concorde: ['#0f172a', '#1d4ed8']
+  };
+  const [tailDark, tailLight] = liveryPalette[model.id] || ['#163052', '#254e82'];
 
   // Landing light cone
   if (lightsOn) {
-    const beam = ctx.createLinearGradient(88, 6, 380, 26);
+    const noseOrigin = isConcorde ? 102 : 88;
+    const beam = ctx.createLinearGradient(noseOrigin, 6, 380, 26);
     beam.addColorStop(0, 'rgba(254, 249, 195, 0.62)');
     beam.addColorStop(1, 'rgba(254, 249, 195, 0)');
     ctx.fillStyle = beam;
     ctx.beginPath();
-    ctx.moveTo(86, 6);
+    ctx.moveTo(noseOrigin - 2, 6);
     ctx.lineTo(390, -34);
     ctx.lineTo(390, 66);
     ctx.closePath();
@@ -1146,20 +1165,20 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
   // Articulated Landing Gear
   if (gearAnim > 0.05) {
     const g = gearAnim;
-    // Nose gear strut & twin wheel
+    const noseX = isConcorde ? 68 : 62;
     ctx.strokeStyle = '#64748b';
     ctx.lineWidth = 2.6;
     ctx.beginPath();
-    ctx.moveTo(62, fuseH - 2);
-    ctx.lineTo(64, fuseH - 2 + 12 * g);
+    ctx.moveTo(noseX, fuseH - 2);
+    ctx.lineTo(noseX + 2, fuseH - 2 + 12 * g);
     ctx.stroke();
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
-    ctx.arc(64, fuseH - 1 + 12 * g, 4, 0, Math.PI * 2);
+    ctx.arc(noseX + 2, fuseH - 1 + 12 * g, 4, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#cbd5e1';
     ctx.beginPath();
-    ctx.arc(64, fuseH - 1 + 12 * g, 1.8, 0, Math.PI * 2);
+    ctx.arc(noseX + 2, fuseH - 1 + 12 * g, 1.8, 0, Math.PI * 2);
     ctx.fill();
 
     // Main gear bogie
@@ -1170,7 +1189,7 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
     ctx.lineTo(-4, fuseH - 2 + 12 * g);
     ctx.stroke();
 
-    const wheels = isDouble ? [-13, -5, 3] : [-8, 0];
+    const wheels = isDouble || isDc10 ? [-13, -5, 3] : [-8, 0];
     ctx.fillStyle = '#334155';
     ctx.fillRect(wheels[0], fuseH + 8 * g, wheels[wheels.length - 1] - wheels[0], 3);
     for (const wx of wheels) {
@@ -1185,23 +1204,25 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
     }
   }
 
-  // Horizontal tailplane
-  ctx.fillStyle = '#64748b';
-  if (isFalcon) {
-    ctx.fillRect(-88, -28, 34, 4);
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(-64, -2);
-    ctx.lineTo(-82, -5);
-    ctx.lineTo(-74, 2);
-    ctx.closePath();
-    ctx.fill();
+  // Horizontal tailplane (Concorde has tailless delta wing!)
+  if (!isConcorde) {
+    ctx.fillStyle = '#64748b';
+    if (isFalcon) {
+      ctx.fillRect(-88, -28, 34, 4);
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(-64, -2);
+      ctx.lineTo(-82, -5);
+      ctx.lineTo(-74, 2);
+      ctx.closePath();
+      ctx.fill();
+    }
   }
 
   // Vertical Tail Fin with Rudder Accent & Emblem
   const tailGrad = ctx.createLinearGradient(-84, -30, -48, 2);
-  tailGrad.addColorStop(0, isProp ? '#0f766e' : '#163052');
-  tailGrad.addColorStop(1, isProp ? '#14b8a6' : '#254e82');
+  tailGrad.addColorStop(0, tailDark);
+  tailGrad.addColorStop(1, tailLight);
   ctx.fillStyle = tailGrad;
   ctx.beginPath();
   ctx.moveTo(-42, -fuseH + 4);
@@ -1211,11 +1232,30 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
   ctx.closePath();
   ctx.fill();
 
-  // Tail emblem ring
-  ctx.fillStyle = '#f5b922';
-  ctx.beginPath();
-  ctx.arc(-67, -fuseH - 11, 4.2, 0, Math.PI * 2);
-  ctx.fill();
+  if (isConcorde) {
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(-75, -fuseH - 14, 16, 3);
+  } else {
+    ctx.fillStyle = '#f5b922';
+    ctx.beginPath();
+    ctx.arc(-67, -fuseH - 11, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // DC-10 Signature #2 Tail-Mounted Engine Pod integrated into vertical fin base
+  if (isDc10) {
+    ctx.fillStyle = '#e2e8f0';
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(-78, -fuseH - 13, 32, 10.5, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(-48, -fuseH - 12, 3, 8.5);
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(-82, -fuseH - 10.5, 4, 5.5);
+  }
 
   // Sculpted Aerodynamic Fuselage
   const bodyGrad = ctx.createLinearGradient(0, -fuseH, 0, fuseH);
@@ -1227,28 +1267,49 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
   ctx.lineWidth = 1.4;
 
   ctx.beginPath();
-  ctx.moveTo(-74, -2); // APU tailcone tip
-  ctx.quadraticCurveTo(-56, -fuseH, -30, -fuseH);
-  if (isDouble) {
-    // Upper deck hump profile
-    ctx.lineTo(48, -fuseH);
-    ctx.quadraticCurveTo(72, -fuseH, 82, -2);
-  } else {
+  if (isConcorde) {
+    // Needle supersonic fuselage & droop snoot
+    ctx.moveTo(-78, -1);
+    ctx.quadraticCurveTo(-56, -fuseH, -28, -fuseH);
     ctx.lineTo(54, -fuseH);
-    ctx.quadraticCurveTo(76, -fuseH + 2, 85, 2);
+    ctx.lineTo(106, 3);
+    ctx.lineTo(66, fuseH);
+    ctx.lineTo(-42, fuseH);
+    ctx.quadraticCurveTo(-66, fuseH, -78, -1);
+  } else if (isB747) {
+    // Boeing 747 Queen of the Skies: iconic forward upper-deck goose hump
+    ctx.moveTo(-74, -2);
+    ctx.quadraticCurveTo(-56, -12.5, -28, -12.5);
+    ctx.lineTo(18, -12.5);
+    ctx.quadraticCurveTo(28, -fuseH, 42, -fuseH);
+    ctx.lineTo(60, -fuseH);
+    ctx.quadraticCurveTo(78, -fuseH, 86, 1);
+    ctx.quadraticCurveTo(86, fuseH, 56, fuseH);
+    ctx.lineTo(-42, fuseH);
+    ctx.quadraticCurveTo(-64, fuseH, -74, -2);
+  } else {
+    ctx.moveTo(-74, -2);
+    ctx.quadraticCurveTo(-56, -fuseH, -30, -fuseH);
+    if (isDouble) {
+      ctx.lineTo(48, -fuseH);
+      ctx.quadraticCurveTo(72, -fuseH, 82, -2);
+    } else {
+      ctx.lineTo(54, -fuseH);
+      ctx.quadraticCurveTo(76, -fuseH + 2, 85, 2);
+    }
+    ctx.quadraticCurveTo(86, fuseH, 56, fuseH);
+    ctx.lineTo(-42, fuseH);
+    ctx.quadraticCurveTo(-64, fuseH, -74, -2);
   }
-  ctx.quadraticCurveTo(86, fuseH, 56, fuseH);
-  ctx.lineTo(-42, fuseH);
-  ctx.quadraticCurveTo(-64, fuseH, -74, -2);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Livery Cheatline (Navy + Gold)
-  ctx.fillStyle = isProp ? '#0f766e' : '#1e3a5f';
-  ctx.fillRect(-52, fuseH - 6.5, 118, 2.8);
-  ctx.fillStyle = '#f5b922';
-  ctx.fillRect(-50, fuseH - 3.6, 114, 1.5);
+  // Livery Cheatline
+  ctx.fillStyle = tailDark;
+  ctx.fillRect(-52, fuseH - 6.5, isConcorde ? 124 : 118, 2.8);
+  ctx.fillStyle = isDc10 ? '#dc2626' : '#f5b922';
+  ctx.fillRect(-50, fuseH - 3.6, isConcorde ? 118 : 114, 1.5);
 
   // Cabin Doors
   ctx.strokeStyle = '#64748b';
@@ -1256,21 +1317,40 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
   ctx.strokeRect(46, -2, 6, 11);
   ctx.strokeRect(-42, -2, 6, 11);
 
-  // Multi-pane Cockpit Windshield with Glass Sheen
-  ctx.fillStyle = '#0f172a';
-  ctx.beginPath();
-  ctx.moveTo(60, -fuseH + 4);
-  ctx.lineTo(75, -fuseH + 9.5);
-  ctx.lineTo(60, -fuseH + 9.5);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = 'rgba(125, 211, 252, 0.55)';
-  ctx.beginPath();
-  ctx.moveTo(62, -fuseH + 5);
-  ctx.lineTo(70, -fuseH + 8.5);
-  ctx.lineTo(62, -fuseH + 8.5);
-  ctx.closePath();
-  ctx.fill();
+  // Cockpit Windshield (with A350 black mask / Concorde sleek visor)
+  if (isA350) {
+    ctx.fillStyle = '#020617';
+    ctx.beginPath();
+    ctx.moveTo(57, -fuseH + 3.5);
+    ctx.lineTo(78, -fuseH + 10.5);
+    ctx.lineTo(60, -fuseH + 12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(60, -fuseH + 5);
+    ctx.lineTo(72, -fuseH + 9.5);
+    ctx.lineTo(61, -fuseH + 10);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    const wsX = isConcorde ? 62 : 60;
+    const wsW = isConcorde ? 22 : 15;
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.moveTo(wsX, -fuseH + 4);
+    ctx.lineTo(wsX + wsW, -fuseH + 9.5);
+    ctx.lineTo(wsX, -fuseH + 9.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.55)';
+    ctx.beginPath();
+    ctx.moveTo(wsX + 2, -fuseH + 5);
+    ctx.lineTo(wsX + wsW - 5, -fuseH + 8.5);
+    ctx.lineTo(wsX + 2, -fuseH + 8.5);
+    ctx.closePath();
+    ctx.fill();
+  }
 
   // Passenger Windows (warmly lit at night!)
   const winColor = theme === 'night' ? '#fde68a' : '#1e293b';
@@ -1284,9 +1364,9 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
   } else {
     for (let wx = -33; wx <= 41; wx += 7.5) {
       ctx.beginPath();
-      ctx.roundRect(wx, -1.5, 3.8, 4.4, 1.2);
+      ctx.roundRect(wx, isB747 ? 1 : -1.5, 3.8, 4.4, 1.2);
       ctx.fill();
-      if (isDouble) {
+      if (isDouble && (!isB747 || wx >= 28)) {
         ctx.beginPath();
         ctx.roundRect(wx, -9.5, 3.8, 4.4, 1.2);
         ctx.fill();
@@ -1294,26 +1374,36 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
     }
   }
 
-  // Main Wing + Winglet + Flaps + Spoilers
-  const wingGrad = ctx.createLinearGradient(-15, 2, 10, 14);
+  // Main Wing (Ogival Delta for Concorde vs Swept Wing)
+  const wingGrad = ctx.createLinearGradient(-25, 2, 16, 16);
   wingGrad.addColorStop(0, '#cbd5e1');
   wingGrad.addColorStop(1, '#64748b');
   ctx.fillStyle = wingGrad;
-  ctx.beginPath();
-  ctx.moveTo(-18, 4);
-  ctx.lineTo(24, 4);
-  ctx.lineTo(8, 13.5);
-  ctx.lineTo(-28, 13.5);
-  ctx.closePath();
-  ctx.fill();
+  if (isConcorde) {
+    ctx.beginPath();
+    ctx.moveTo(-46, 4);
+    ctx.quadraticCurveTo(-8, 3.5, 28, 5.5);
+    ctx.lineTo(-10, 15.5);
+    ctx.lineTo(-56, 13.5);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(-18, 4);
+    ctx.lineTo(24, 4);
+    ctx.lineTo(8, 13.5);
+    ctx.lineTo(-28, 13.5);
+    ctx.closePath();
+    ctx.fill();
+  }
 
   if (flapsOn) {
     ctx.fillStyle = '#22c55e';
     ctx.beginPath();
-    ctx.moveTo(-27, 13);
+    ctx.moveTo(isConcorde ? -50 : -27, 13);
     ctx.lineTo(-7, 13);
     ctx.lineTo(-14, 19);
-    ctx.lineTo(-33, 17);
+    ctx.lineTo(isConcorde ? -54 : -33, 17);
     ctx.closePath();
     ctx.fill();
   }
@@ -1327,7 +1417,7 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
     ctx.restore();
   }
 
-  // Turbofan Nacelle or Turboprop
+  // Propulsion Pod(s)
   if (isFalcon) {
     ctx.fillStyle = '#cbd5e1';
     ctx.strokeStyle = '#334155';
@@ -1338,43 +1428,61 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
     ctx.stroke();
     ctx.fillStyle = '#475569';
     ctx.fillRect(-38, -fuseH - 3, 3, 6);
-  } else {
-    // Pylon
-    ctx.fillStyle = '#64748b';
-    ctx.fillRect(0, 7, 12, 6);
-    // Nacelle housing
-    const engGrad = ctx.createLinearGradient(0, 10, 0, 21);
-    engGrad.addColorStop(0, '#f8fafc');
-    engGrad.addColorStop(1, '#94a3b8');
-    ctx.fillStyle = engGrad;
-    ctx.strokeStyle = '#334155';
+  } else if (isConcorde) {
+    // Under-wing twin-pack Olympus turbojets + Blue-Orange Afterburner!
+    ctx.fillStyle = '#475569';
+    ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.roundRect(-8, 10, 28, 11, 5);
+    ctx.roundRect(-36, 12, 34, 7.5, 2);
     ctx.fill();
     ctx.stroke();
-    // Chrome intake lip
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(17, 10.5, 3, 10);
-    // Exhaust cone
-    ctx.fillStyle = '#334155';
-    ctx.beginPath();
-    ctx.moveTo(-8, 12);
-    ctx.lineTo(-13, 15.5);
-    ctx.lineTo(-8, 19);
-    ctx.closePath();
-    ctx.fill();
-
-    // High-thrust heat shimmer
     if (thrust > 65 && phase === 'flight') {
-      ctx.fillStyle = 'rgba(251, 146, 60, 0.32)';
+      const flicker = 0.85 + Math.sin(performance.now() * 0.04) * 0.18;
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
       ctx.beginPath();
-      ctx.ellipse(-19, 15.5, 8, 3, 0, 0, Math.PI * 2);
+      ctx.ellipse(-49 * flicker, 15.8, 16 * flicker, 3.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(-44, 15.8, 9, 2.2, 0, 0, Math.PI * 2);
       ctx.fill();
     }
-
+  } else {
+    const drawPod = (px, py, scalePod = 1) => {
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(px + 2, py - 3, 10 * scalePod, 6);
+      const engGrad = ctx.createLinearGradient(0, py, 0, py + 11 * scalePod);
+      engGrad.addColorStop(0, '#f8fafc');
+      engGrad.addColorStop(1, '#94a3b8');
+      ctx.fillStyle = engGrad;
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.roundRect(px - 6, py, 26 * scalePod, 10.5 * scalePod, 4.5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(px + 20 * scalePod - 8, py + 0.6, 2.8, 9.2 * scalePod);
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(px - 6, py + 2);
+      ctx.lineTo(px - 11, py + 5.2 * scalePod);
+      ctx.lineTo(px - 6, py + 8.5 * scalePod);
+      ctx.closePath();
+      ctx.fill();
+      if (thrust > 65 && phase === 'flight') {
+        ctx.fillStyle = 'rgba(251, 146, 60, 0.32)';
+        ctx.beginPath();
+        ctx.ellipse(px - 17, py + 5.2 * scalePod, 8, 2.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+    drawPod(-2, 10, 1);
+    if (isB747 || isDouble) {
+      drawPod(-18, 9, 0.85);
+    }
     if (isProp) {
-      // Spinning propeller blur disc
       ctx.strokeStyle = 'rgba(203, 213, 225, 0.78)';
       ctx.lineWidth = 2.4;
       ctx.beginPath();
@@ -1393,7 +1501,7 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
     ctx.fill();
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(-74, -2, 2.2, 0, Math.PI * 2);
+    ctx.arc(isConcorde ? -78 : -74, -2, 2.2, 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -1444,30 +1552,40 @@ function renderAirspeedDial(sim, canvas) {
   ctx.arc(cx, cy, r + 4, 0, Math.PI * 2);
   ctx.fill();
 
+  const isSupersonic = (sim.model?.maxSpeed || 500) > 520;
+  const maxDial = isSupersonic ? 1000 : 500;
   const startA = Math.PI * 0.75;
   const totalSpan = Math.PI * 1.5;
-  const valToAngle = (kt) => startA + Math.min(1, kt / 500) * totalSpan;
+  const valToAngle = (kt) => startA + Math.min(1, Math.max(0, kt) / maxDial) * totalSpan;
 
   ctx.lineWidth = 6;
+  const warnStart = isSupersonic ? 860 : 380;
+  const redStart = isSupersonic ? 930 : 440;
   ctx.strokeStyle = '#22c55e';
-  ctx.beginPath(); ctx.arc(cx, cy, r - 3, valToAngle(80), valToAngle(380)); ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, r - 3, valToAngle(80), valToAngle(warnStart)); ctx.stroke();
   ctx.strokeStyle = '#f59e0b';
-  ctx.beginPath(); ctx.arc(cx, cy, r - 3, valToAngle(380), valToAngle(440)); ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, r - 3, valToAngle(warnStart), valToAngle(redStart)); ctx.stroke();
   ctx.strokeStyle = '#ef4444';
-  ctx.beginPath(); ctx.arc(cx, cy, r - 3, valToAngle(440), valToAngle(500)); ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, r - 3, valToAngle(redStart), valToAngle(maxDial)); ctx.stroke();
 
   ctx.fillStyle = '#e2e8f0';
   ctx.font = 'bold 9.5px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  [100, 200, 300, 400].forEach(kt => {
+  const ticks = isSupersonic ? [200, 400, 600, 800] : [100, 200, 300, 400];
+  ticks.forEach(kt => {
     const a = valToAngle(kt);
     ctx.fillText(String(kt), cx + Math.cos(a) * (r - 17), cy + Math.sin(a) * (r - 17));
   });
 
   ctx.fillStyle = '#fff';
   ctx.font = 'bold 12px sans-serif';
-  ctx.fillText(`${Math.round(sim.airspeed)} 节`, cx, cy + 16);
+  ctx.fillText(`${Math.round(sim.airspeed)} 节`, cx, cy + 15);
+  if (isSupersonic) {
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 8.5px sans-serif';
+    ctx.fillText(`M ${(sim.airspeed / 450).toFixed(2)}`, cx, cy + 26);
+  }
 
   const na = valToAngle(sim.airspeed);
   ctx.strokeStyle = '#ffffff';

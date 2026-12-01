@@ -8,9 +8,9 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261130g';
-import { sound } from './audio.js?v=20261130g';
-import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261130g';
+} from './data.js?v=20261201a';
+import { sound } from './audio.js?v=20261201a';
+import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261201a';
 import {
   computeFlightSettlement,
   computeGlideSlopeDots,
@@ -21,8 +21,8 @@ import {
   showRadio,
   startEngines,
   stepFlight
-} from './physics.js?v=20261130g';
-import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261130g';
+} from './physics.js?v=20261201a';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261201a';
 import {
   closeModal,
   openBankModal,
@@ -37,7 +37,7 @@ import {
   openWelfareModal,
   renderOpsCenter,
   showModal
-} from './ui.js?v=20261130g';
+} from './ui.js?v=20261201a';
 
 let state = loadState();
 let currentScreen = 'ops';
@@ -355,7 +355,7 @@ function renderPrepUI() {
   const { model, origin, dest } = p;
 
   document.getElementById('prep-plane-svg').innerHTML = renderPlaneSVG(model.id, 100);
-  document.getElementById('prep-plane-label').textContent = `${model.name} ${p.plane.tail}`;
+  document.getElementById('prep-plane-label').textContent = `${model.name} ${p.plane.tail}${model.skillName ? ` · ${model.skillName}` : ''}`;
   document.getElementById('prep-route-title').textContent = `${origin.name} → ${dest.name}`;
   document.getElementById('prep-dist').textContent = `📏 ${p.distanceKm} 公里`;
   document.getElementById('prep-time').textContent = `⏱ ${(p.distanceKm / 160).toFixed(1)} 分钟`;
@@ -420,6 +420,11 @@ function renderPrepUI() {
     <li>${elevLabel}</li>
     <li>${windLabel}</li>
     <li>${arriveLabel}</li>
+    ${
+      p.plane.condition < 40
+        ? `<li style="color:#dc2626;font-weight:900;">🚨 危险: 机体维修仅 ${p.plane.condition}% (<40%)，执飞极易发生空中故障坠毁!</li>`
+        : ''
+    }
     ${p.mission ? `<li style="color:#b45309;">🕒 加急任务奖励 +${formatMoney(p.mission.bonus)}</li>` : ''}
   `;
 
@@ -689,16 +694,19 @@ function handleFlightEnd(sim) {
     state.reputation = Math.min(100, state.reputation + settlement.repChange);
     plane.locationId = settlement.landedCity.id;
     plane.fuel = Math.max(5, Math.round(sim.fuel));
-    plane.condition = Math.max(25, plane.condition - settlement.wear);
+    plane.condition = Math.max(10, plane.condition - settlement.wear);
     plane.flights += 1;
     plane.passengersCarried += settlement.isDivert ? 0 : sim.passengers;
     if (plane.condition < 82 && plane.faults.length === 0) {
       plane.faults.push({
         id: 'airframe',
-        name: '机身和结构',
+        name: plane.condition < 40 ? '高危结构/引擎疲劳 (<40%)' : '机身和结构',
         condition: plane.condition,
         cost: Math.round((100 - plane.condition) * (sim.model.decks === 2 ? 160 : 30))
       });
+    } else if (plane.condition < 40 && plane.faults.length > 0) {
+      plane.faults[0].condition = plane.condition;
+      plane.faults[0].name = '高危结构/引擎疲劳 (<40%)';
     }
     if (settlement.missionBonus > 0) {
       refreshMissions();

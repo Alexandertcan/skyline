@@ -1,6 +1,6 @@
 // 2D Flight Simulation Physics, Events, Weather, and Settlement Logic
 
-import { sound } from './audio.js?v=20261130g';
+import { sound } from './audio.js?v=20261201a';
 
 const TOD_CYCLE = ['dawn', 'day', 'dusk', 'night'];
 
@@ -179,6 +179,12 @@ export function createFlightSession({ plane, model, origin, dest, flightConfig, 
     windshearTimer: 0,
 
     // State flags & callouts
+    condition: plane.condition ?? 100,
+    conditionWarned: false,
+    structuralRiskTimer: 0,
+    lowFuelWarned: false,
+    fuelEmptyWarned: false,
+    fuelDegraded: false,
     hasTakenOff: false,
     atcClimbDone: false,
     stretchPrompted: false,
@@ -444,17 +450,54 @@ function stepFlightSub(sim, dt, rawDt) {
   const targetGear = sim.gearDown ? 1 : 0;
   sim.gearAnim += (targetGear - sim.gearAnim) * Math.min(1, dt * 3.5);
 
-  // Check fuel
-  const burnMult = (sim.hasEcoEngine ? 0.85 : 1) * (sim.hasCaptain ? 0.92 : 1);
+  // Low-maintenance (<40%) structural / mechanical crash risk
+  if (sim.hasTakenOff && sim.condition < 40) {
+    if (aglFt > 35 && !sim.conditionWarned) {
+      sim.conditionWarned = true;
+      showWarning(sim, `危险: 飞机维修度仅 ${Math.round(sim.condition)}% (<40%)! 随时可能故障坠毁!`, 4.2);
+      showRadio(sim, '告警: 机体长期缺修 (<40%)! 结构疲劳与引擎过热，高负载飞行极易坠毁!', 5.6);
+      sound.playWarning();
+    }
+    if (aglFt > 150 && sim.flightTimeSec > 7.5) {
+      sim.structuralRiskTimer += dt;
+      const deficitRatio = (40 - sim.condition) / 40;
+      const speedMul = sim.airspeed > 260 ? 1.45 : 1.0;
+      const crashProb = (0.065 + deficitRatio * 0.16) * speedMul;
+      if (sim.structuralRiskTimer > 3.0 && Math.random() < crashProb * dt) {
+        triggerCrash(sim, `飞机维修严重不足 (${Math.round(sim.condition)}% < 40%) 导致空中故障解体坠毁`);
+        return;
+      }
+    }
+  }
+
+  // Check fuel & fuel exhaustion handling degradation
+  const aircraftFuelMult = model.id === 'seagull24' ? 0.80 : model.id === 'a350' ? 0.82 : 1;
+  const burnMult = (sim.hasEcoEngine ? 0.85 : 1) * (sim.hasCaptain ? 0.92 : 1) * aircraftFuelMult;
   if (sim.fuel > 0 && sim.thrust > 0) {
     // Burn proportional to thrust and distance/time
     const burnPerSec = (0.045 + (sim.thrust / 100) * 0.17) * model.fuelBurnFactor * burnMult;
     sim.fuel = Math.max(0, sim.fuel - burnPerSec * dt);
   }
-  if (sim.fuel <= 0) {
+  const isFuelLow = sim.fuel > 0 && sim.fuel <= 12;
+  const isFuelEmpty = sim.fuel <= 0;
+  sim.fuelDegraded = isFuelEmpty;
+
+  if (isFuelLow && !sim.lowFuelWarned && aglFt > 5) {
+    sim.lowFuelWarned = true;
+    showWarning(sim, '燃油偏低 (<12%)! 油压下降、手感变沉、推力受限，请尽快备降!', 4.0);
+    showRadio(sim, '副驾驶: 燃油将尽! 最大推力受限、操控响应变慢，请尽快下降着陆!', 5.2);
+    sound.playWarning();
+  }
+
+  if (isFuelEmpty) {
     sim.thrust = 0;
-    if (sim.altitude > 50) {
-      showWarning(sim, '燃油耗尽! 引擎熄火!', 1.2);
+    if (!sim.fuelEmptyWarned && aglFt > 5) {
+      sim.fuelEmptyWarned = true;
+      showWarning(sim, '燃油耗尽! 引擎熄火·操控变沉重、机头下沉加快!', 4.5);
+      showRadio(sim, '副驾驶: 燃油彻底耗尽! 引擎停转且液压失压，抬头迟钝、下滑沉重，请注意拉平滑翔!', 6.0);
+      sound.playWarning();
+    } else if (aglFt > 50 && !sim.warningText) {
+      showWarning(sim, '燃油耗尽! 引擎熄火 · 无动力操控沉重!', 1.2);
     }
   }
 
@@ -516,10 +559,17 @@ function stepFlightSub(sim, dt, rawDt) {
       );
       sound.playChime();
     } else if (roll < 0.65) {
-      sim.maxThrustLimit = 62;
+      const engLimit = model.id === 'dc10' ? 85 : 62;
+      sim.maxThrustLimit = engLimit;
       sim.thrust = Math.min(sim.thrust, sim.maxThrustLimit);
       sim.activeChallenge = { type: 'engine_failure', title: '单发失效迫降', bonus: 11000, done: true };
-      showWarning(sim, '挑战触发: 右发失效! 最大可用推力降至 62%', 4.0);
+      showWarning(
+        sim,
+        model.id === 'dc10'
+          ? '挑战触发: 右发失效! 三发冗余生效，推力保持 85%'
+          : '挑战触发: 右发失效! 最大可用推力降至 62%',
+        4.0
+      );
       showRadio(sim, '机组: 单发失效，注意保持空速安全着陆 (+$11,000 奖金)', 5.5);
       sound.playWarning();
     } else if (roll < 0.88) {
@@ -572,12 +622,15 @@ function stepFlightSub(sim, dt, rawDt) {
     }
   }
 
-  // Pitch control & autopilot
+  // Pitch control & autopilot (sluggish / nose-heavy when fuel exhausted or low)
+  const turbDamp = model.id === 'a320' ? 0.4 : 1;
   if (aglFt <= 0.15) {
     // On runway: smooth rotation & nosewheel derotation
-    if (sim.pitchInput > 0 && sim.airspeed >= (sim.flapsOn ? 82 : 100)) {
-      sim.pitch = Math.min(16, sim.pitch + 15 * dt);
-    } else if (sim.pitch > 0 && sim.airspeed < 82) {
+    const rotMin = model.id === 'falcon8' ? (sim.flapsOn ? 68 : 80) : (sim.flapsOn ? 82 : 100);
+    if (sim.pitchInput > 0 && sim.airspeed >= rotMin) {
+      const groundPitchRate = isFuelEmpty ? 7.5 : 15;
+      sim.pitch = Math.min(16, sim.pitch + groundPitchRate * dt);
+    } else if (sim.pitch > 0 && sim.airspeed < rotMin) {
       sim.pitch = Math.max(0, sim.pitch - 11 * dt);
     } else if (sim.pitchInput <= 0) {
       sim.pitch = Math.max(0, sim.pitch - 12 * dt);
@@ -586,35 +639,45 @@ function stepFlightSub(sim, dt, rawDt) {
     // Airborne
     if (sim.pitchInput !== 0) {
       sim.autopilotOn = false;
-      sim.pitch += sim.pitchInput * 14 * dt;
-    } else if (sim.autopilotOn && sim.hasAutopilot) {
+      const airPitchRate = isFuelEmpty ? 5.6 : isFuelLow ? 10.2 : 14;
+      sim.pitch += sim.pitchInput * airPitchRate * dt;
+    } else if (sim.autopilotOn && sim.hasAutopilot && !isFuelEmpty) {
       const altErr = sim.autopilotTargetAlt - sim.altitude;
       const desiredPitch = Math.max(-10, Math.min(12, altErr * 0.012));
       sim.pitch += (desiredPitch - sim.pitch) * Math.min(1, dt * 2.5);
     } else {
-      // Gentle aerodynamic trim damping toward shallow glide/level
-      const trimTarget = sim.thrust > 55 ? 0.4 : -2.2;
-      sim.pitch += (trimTarget - sim.pitch) * Math.min(1, dt * 0.22);
+      // Gentle aerodynamic trim damping (nose drops heavier without fuel/hydraulics)
+      const trimTarget = isFuelEmpty ? -5.8 : sim.thrust > 55 ? 0.4 : -2.2;
+      const trimRate = isFuelEmpty ? 0.52 : 0.22;
+      sim.pitch += (trimTarget - sim.pitch) * Math.min(1, dt * trimRate);
     }
 
-    // Turbulence buffeting
+    if (isFuelEmpty && aglFt > 10) {
+      // Dead-stick buffeting / slight control wobble when gliding unpowered
+      sim.pitch += Math.sin(sim.flightTimeSec * 2.8) * 1.4 * dt;
+    }
+
+    // Turbulence buffeting (A320neo FBW dampens 60%)
     if (sim.inTurbulence) {
-      const bump = (Math.sin(sim.flightTimeSec * 9.5) + Math.cos(sim.flightTimeSec * 14)) * (sim.inStorm ? 3.5 : 1.5);
+      const bump = (Math.sin(sim.flightTimeSec * 9.5) + Math.cos(sim.flightTimeSec * 14)) * (sim.inStorm ? 3.5 : 1.5) * turbDamp;
       sim.pitch += bump * dt;
     }
 
     sim.pitch = Math.max(-20, Math.min(22, sim.pitch));
   }
 
-  // Enforce maxThrustLimit (e.g. engine failure challenge)
-  sim.thrust = Math.min(sim.thrust, sim.maxThrustLimit);
+  // Enforce maxThrustLimit (including low-fuel starvation cap)
+  const effectiveMaxThrust = isFuelLow ? Math.min(sim.maxThrustLimit, 84) : sim.maxThrustLimit;
+  sim.thrust = Math.min(sim.thrust, effectiveMaxThrust);
 
   // Airspeed physics
-  const thrustAccel = (sim.thrust / 100) * 34; // max ~34 kt/s thrust force
+  const maxThrustAccel = model.id === 'concorde' ? 68 : 34; // Concorde supersonic afterburner (~860-920 kt!)
+  const thrustAccel = (sim.thrust / 100) * maxThrustAccel;
   const flapDrag = sim.flapsOn ? 0.022 : 0;
   const gearDrag = sim.gearAnim * 0.016;
   const spoilerDrag = (sim.spoilers / 100) * 0.09;
-  const baseDrag = 0.072 + flapDrag + gearDrag + spoilerDrag;
+  const deadEngineDrag = isFuelEmpty ? 0.024 : 0;
+  const baseDrag = 0.072 + flapDrag + gearDrag + spoilerDrag + deadEngineDrag;
   const dragDecel = sim.airspeed * baseDrag;
   const pitchGravity = Math.sin((sim.pitch * Math.PI) / 180) * 18;
   const groundBrakeDecel =
@@ -624,7 +687,8 @@ function stepFlightSub(sim, dt, rawDt) {
   const groundFriction = aglFt <= 0.5 ? 2.8 : 0;
 
   const netAccel = thrustAccel - dragDecel - pitchGravity - groundBrakeDecel - groundFriction;
-  sim.airspeed = Math.max(0, Math.min(520, sim.airspeed + netAccel * dt));
+  const speedCap = Math.max(520, model.maxSpeed + 30);
+  sim.airspeed = Math.max(0, Math.min(speedCap, sim.airspeed + netAccel * dt));
 
   // Stall & Lift (soften low-altitude stall sink below 180 ft AGL so slowing down to land feels gentle!)
   const currentStall = sim.flapsOn ? model.flapStallSpeed : model.stallSpeed;
@@ -632,7 +696,7 @@ function stepFlightSub(sim, dt, rawDt) {
 
   if (aglFt <= 0.15) {
     // On ground: continuous liftoff transition relative to airport elevation
-    const rotateSpeed = sim.flapsOn ? 88 : 108;
+    const rotateSpeed = model.id === 'falcon8' ? (sim.flapsOn ? 70 : 84) : (sim.flapsOn ? 88 : 108);
     if (sim.airspeed >= rotateSpeed && sim.pitch > 1.8) {
       const liftTargetVs = Math.max(
         60,
@@ -649,8 +713,9 @@ function stepFlightSub(sim, dt, rawDt) {
     const pitchRad = (sim.pitch * Math.PI) / 180;
     const flapLiftBonus = sim.flapsOn ? 320 : 0;
     const spoilerSink = (sim.spoilers / 100) * 1150;
+    const deadEngineSink = isFuelEmpty ? 340 : 0;
     const speedLiftRatio = Math.min(1.25, sim.airspeed / Math.max(90, currentStall + 18));
-    let targetVs = sim.airspeed * Math.sin(pitchRad) * 102 * model.climbRateFactor + flapLiftBonus * speedLiftRatio - spoilerSink;
+    let targetVs = sim.airspeed * Math.sin(pitchRad) * 102 * model.climbRateFactor + flapLiftBonus * speedLiftRatio - spoilerSink - deadEngineSink;
 
     if (isStalling) {
       const deficit = currentStall - sim.airspeed;
@@ -670,15 +735,16 @@ function stepFlightSub(sim, dt, rawDt) {
     }
 
     if (sim.inTurbulence) {
-      targetVs += Math.sin(sim.flightTimeSec * 7.2) * (sim.inStorm ? 550 : 220);
+      targetVs += Math.sin(sim.flightTimeSec * 7.2) * (sim.inStorm ? 550 : 220) * turbDamp;
     }
 
     // Soft aerodynamic ground-effect cushion near runway for easier, smoother landings
-    if (aglFt < 48 && targetVs < -380 && sim.pitch > -5) {
+    if (aglFt < 48 && targetVs < -380 && sim.pitch > -5 && !isFuelEmpty) {
       targetVs *= 0.78;
     }
 
-    sim.vspeed += (targetVs - sim.vspeed) * Math.min(1, dt * 3.0);
+    const vsResp = isFuelEmpty ? 2.1 : 3.0;
+    sim.vspeed += (targetVs - sim.vspeed) * Math.min(1, dt * vsResp);
     sim.altitude += (sim.vspeed / 60) * dt;
     sim.altitude = Math.min(18000, sim.altitude);
   }
@@ -771,10 +837,11 @@ function updateCalloutsAndCabin(sim, dt, rawDt, remKm, aglFt = sim.altitude) {
     }
   }
 
-  // Meal service progress
+  // Meal service progress (Pegasus 320 twin-aisle galley +45% faster!)
   if (sim.mealState === 'serving') {
-    sim.mealTimer += dt;
-    sim.attendantX += sim.attendantDir * dt * 0.16;
+    const mealSpeedMul = sim.model.id === 'pegasus320' ? 1.45 : 1;
+    sim.mealTimer += dt * mealSpeedMul;
+    sim.attendantX += sim.attendantDir * dt * 0.16 * mealSpeedMul;
     if (sim.attendantX > 0.78) sim.attendantDir = -1;
     if (sim.attendantX < 0.15) sim.attendantDir = 1;
     if (sim.mealTimer >= 14) {
@@ -1074,12 +1141,14 @@ export function computeFlightSettlement(sim) {
   if (sim.touchdownSinkRate < 850) smoothness = '完美着陆';
   else if (sim.touchdownSinkRate > 1650) smoothness = '重着陆';
 
-  const sat = Math.round(sim.satisfaction);
+  const sat = Math.min(100, Math.round(sim.satisfaction + (sim.model.id === 'a320' ? 5 : 0)));
+  const queenRepBonus = !isDivert && sim.model.id === 'b747' ? 4 : 0;
   const repGain = isDivert
     ? 2
-    : Math.max(1, Math.round((sat / 100) * 10 + (smoothness === '完美着陆' ? 4 : 1)));
+    : Math.max(1, Math.round((sat / 100) * 10 + (smoothness === '完美着陆' ? 4 : 1))) + queenRepBonus;
 
-  const wear = sim.fieldLanding ? 14 : smoothness === '重着陆' ? 12 : 6;
+  const baseWear = sim.fieldLanding ? 14 : smoothness === '重着陆' ? 12 : 6;
+  const wear = sim.model.id === 'b737' ? Math.max(2, Math.round(baseWear * 0.7)) : baseWear;
 
   return {
     crashed: false,

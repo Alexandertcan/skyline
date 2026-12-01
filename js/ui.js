@@ -9,8 +9,8 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261130g';
-import { GOALS, formatMoney } from './state.js?v=20261130g';
+} from './data.js?v=20261201a';
+import { GOALS, formatMoney } from './state.js?v=20261201a';
 
 export function renderOpsCenter(state, callbacks) {
   const hub = getCityById(state.hubCityId);
@@ -85,7 +85,8 @@ export function renderOpsCenter(state, callbacks) {
 
   const model = AIRCRAFT_MODELS[selected.modelId];
   const loc = getCityById(selected.locationId);
-  const condClass = selected.condition >= 85 ? 'meter-green' : selected.condition >= 50 ? 'meter-orange' : 'meter-red';
+  const condClass = selected.condition >= 85 ? 'meter-green' : selected.condition >= 40 ? 'meter-orange' : 'meter-red';
+  const isCriticalCond = selected.condition < 40;
   const hasFault = selected.faults.length > 0;
 
   card.innerHTML = `
@@ -100,6 +101,8 @@ export function renderOpsCenter(state, callbacks) {
         </div>
       </div>
 
+      ${model.skillName ? `<div class="detail-skill-pill" title="${model.skillDesc || ''}">${model.skillName}</div>` : ''}
+
       <div class="detail-bars">
         <div class="bar-row">
           <span>🛡 状态</span>
@@ -113,8 +116,14 @@ export function renderOpsCenter(state, callbacks) {
         </div>
       </div>
 
-      <div class="fault-status-pill ${hasFault ? 'fault-bad' : 'fault-ok'}">
-        ${hasFault ? `⚠ ${selected.faults.length} 项故障待修` : '★ 无故障'}
+      <div class="fault-status-pill ${isCriticalCond ? 'fault-danger' : hasFault ? 'fault-bad' : 'fault-ok'}">
+        ${
+          isCriticalCond
+            ? `🚨 状态 ${selected.condition}% (<40%) 高危易坠毁! 请立即维修`
+            : hasFault
+            ? `⚠ ${selected.faults.length} 项故障待修`
+            : '★ 无故障'
+        }
       </div>
 
       <div class="detail-meta-pills">
@@ -584,14 +593,20 @@ export function openBuyAircraftModal(state, onBuy) {
   const cards = Object.values(AIRCRAFT_MODELS)
     .map(m => {
       const afford = state.cash >= m.price;
+      const speedBadge = m.cruiseSpeed >= 600 ? `🚀 巡航 ${m.cruiseSpeed} / 极速 ${m.maxSpeed} 节` : `巡航 ${m.cruiseSpeed} / 极速 ${m.maxSpeed} 节`;
       return `
         <div class="catalog-card">
           <div>
             <h4>${m.name} <small style="color:#64748b;font-weight:700;">${m.category}</small></h4>
-            <div style="margin:8px 0;text-align:center;">${renderPlaneSVG(m.id, 180)}</div>
+            <div style="margin:8px 0;text-align:center;">${renderPlaneSVG(m.id, 185)}</div>
             <p class="catalog-meta">${m.description}</p>
-            <div style="margin-top:8px;font-size:12px;font-weight:700;color:#334155;">
-              载客: ${m.seats} 座 · 航程: ${m.rangeKm} 公里 · 巡航: ${m.cruiseSpeed} 节
+            ${
+              m.skillName
+                ? `<div class="catalog-skill-box"><strong>特殊技能 · ${m.skillName}</strong>${m.skillDesc}</div>`
+                : ''
+            }
+            <div style="margin-top:8px;font-size:11.5px;font-weight:800;color:#334155;">
+              👥 ${m.seats} 座${m.decks === 2 ? ' (双层)' : ''} · 📏 航程 ${m.rangeKm} km · ⚡ ${speedBadge}
             </div>
           </div>
           <button class="btn-action ${afford ? 'btn-green' : 'btn-gray'}" data-buy-id="${m.id}" ${afford ? '' : 'disabled'} type="button">
@@ -604,11 +619,11 @@ export function openBuyAircraftModal(state, onBuy) {
 
   const c = showModal(`
     <div class="modal-header blue">
-      <span>✈ 机队采购中心</span>
+      <span>✈ 机队采购中心 (${Object.keys(AIRCRAFT_MODELS).length} 款机型)</span>
       <button class="btn-pill btn-slate-pill" id="btn-close-modal" type="button">关闭</button>
     </div>
     <div class="modal-body">
-      <div style="margin-bottom:12px;font-weight:800;">可用资金：<span class="text-green">${formatMoney(state.cash)}</span></div>
+      <div style="margin-bottom:12px;font-weight:800;">可用资金：<span class="text-green">${formatMoney(state.cash)}</span> · 提示：维修度低于 40% 将面临高空机械故障坠毁风险！</div>
       <div class="catalog-grid">${cards}</div>
     </div>
   `);
