@@ -9,8 +9,8 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261201c';
-import { GOALS, formatMoney } from './state.js?v=20261201c';
+} from './data.js?v=20261201d';
+import { GOALS, formatMoney } from './state.js?v=20261201d';
 
 export function renderOpsCenter(state, callbacks) {
   const hub = getCityById(state.hubCityId);
@@ -262,12 +262,17 @@ export function openDestinationMapModal({ state, plane, readOnly = false, onSele
                   <h3 style="font-size:21px;font-weight:900;color:#0f172a;margin:0;">${pickedCity.name}</h3>
                   <span style="font-size:11.5px;font-weight:800;padding:3px 9px;border-radius:999px;background:${biomeStyle.bg};color:${biomeStyle.color};">${biomeStyle.icon} ${pickedCity.biome}</span>
                 </div>
-                <p style="font-size:12px;color:#64748b;margin:6px 0 12px;line-height:1.45;">${pickedCity.desc}</p>
-                <div style="display:flex;flex-direction:column;gap:7px;font-size:13.5px;font-weight:700;background:#f8fafc;padding:10px 12px;border-radius:10px;border:1px solid #e2e8f0;">
+                <div style="margin-top:4px;">
+                  <span style="font-size:11px;font-weight:800;padding:2px 8px;border-radius:6px;background:${pickedCity.tier === 'intl' ? '#dbeafe' : pickedCity.tier === 'local' ? '#fef3c7' : '#f1f5f9'};color:${pickedCity.tier === 'intl' ? '#1d4ed8' : pickedCity.tier === 'local' ? '#b45309' : '#334155'};">
+                    ${pickedCity.tier === 'intl' ? '🏛' : pickedCity.tier === 'local' ? '🛫' : '✈'} ${pickedCity.tierLabel || '地区机场'}
+                  </span>
+                </div>
+                <p style="font-size:12px;color:#64748b;margin:6px 0 10px;line-height:1.45;">${pickedCity.desc}</p>
+                <div style="display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:700;background:#f8fafc;padding:10px 12px;border-radius:10px;border:1px solid #e2e8f0;">
                   <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">航程距离</span><span>${dist} 公里</span></div>
                   <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">预计飞行</span><span>${estMin} 分钟</span></div>
                   <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">机场海拔</span><span style="color:#0369a1;">${pickedCity.elevationFt} 英尺 ${elevDiff !== 0 ? `(${elevDiff > 0 ? `+${elevDiff}` : elevDiff} ft)` : ''}</span></div>
-                  <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">起降跑道</span><span>10 公里 (${pickedCity.biome}机场)</span></div>
+                  <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">跑道规格</span><span>${pickedCity.runwayKm || 10} 公里 · ${({ concrete: '重型水泥道', coral: '珊瑚碎石道', sandstone: '砂岩硬质道', snow_grooved: '防滑刻槽雪道', timber_pad: '林间木石道', asphalt: '标准沥青道' })[pickedCity.runwayStyle] || '标准跑道'}</span></div>
                   <div style="display:flex;justify-content:space-between;"><span style="color:#64748b;">参考票价</span><span style="color:#15803d;">${formatMoney(Math.round(model.baseTicketPrice * (0.7 + dist / 800)))}</span></div>
                 </div>
                 ${

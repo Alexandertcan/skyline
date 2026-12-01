@@ -1,6 +1,6 @@
 // High-DPI Canvas Renderers: Dynamic Sky/Terrain/Weather Progression, Biome-Specific Airports, Detailed Aircraft & HiDPI HUD
 
-import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261201c';
+import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261201d';
 
 function ensureHiDPI(canvas, logicalW, logicalH) {
   const dpr = Math.max(2, window.devicePixelRatio || 1);
@@ -250,9 +250,10 @@ function renderWorldCanvas(sim, canvas) {
 
   // Smooth ground & camera Y tracking (relative to local terrain/airport elevation!)
   const isDouble = sim.model.decks === 2;
+  const isWide = sim.model.id === 'pegasus320' || sim.model.id === 'dc10' || sim.model.id === 'a350';
   const isFalcon = sim.model.id === 'falcon8';
   const isConcorde = sim.model.id === 'concorde';
-  const fuseH = isDouble ? 17 : isFalcon || isConcorde ? 9.5 : 12.5;
+  const fuseH = isDouble ? 17 : isFalcon || isConcorde ? 9.5 : isWide ? 14 : 12.5;
   const planeScale = sim.model.lengthScale * 1.06;
   const wheelClearance = (fuseH + 15.4) * planeScale;
 
@@ -526,162 +527,215 @@ function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, pal, env) {
     ctx.fillRect(0, groundY - 2, w, h - groundY + 4);
   }
 
-  // Fixed 1D World Airports: origin sits at [-0.8 .. 9.2 km], dest sits at [totalDistKm - 9.0 .. totalDistKm + 1.0 km]
+  // Fixed 1D World Airports: variable runway length, surface style, tier size & bespoke landmark per city!
   const RW_PX_PER_KM = 220;
   const planeX = w * 0.42;
   const signedRem = getSignedRemainingKm(sim);
   const lit = pal.lit;
 
+  const depRwKm = sim.origin.runwayKm || 10;
   const depStartX = planeX + (-0.8 - sim.traveledKm) * RW_PX_PER_KM;
-  const depEndX = planeX + (9.2 - sim.traveledKm) * RW_PX_PER_KM;
-  if (depEndX > -280 && depStartX < w + 280) {
-    drawPlateauFoundation(ctx, depStartX, depEndX, groundY, sim.origin.elevationFt || 0, sim.origin.biome);
-    drawAirportComplex(ctx, depStartX + 275, groundY, lit, theme, sim.origin.name, sim.origin.biome, sim.origin.elevationFt || 0);
-    drawFiniteRunway(ctx, depStartX, depEndX, groundY, sim, theme, false);
+  const depEndX = planeX + (depRwKm - 0.8 - sim.traveledKm) * RW_PX_PER_KM;
+  if (depEndX > -380 && depStartX < w + 380) {
+    drawPlateauFoundation(ctx, depStartX, depEndX, groundY, sim.origin.elevationFt || 0, sim.origin.biome, sim.origin.tier);
+    drawAirportComplex(ctx, depStartX + 275, groundY, lit, theme, sim.origin);
+    drawFiniteRunway(ctx, depStartX, depEndX, groundY, sim, theme, false, sim.origin);
   }
 
-  const arrStartX = planeX + (signedRem - 9.0) * RW_PX_PER_KM;
+  const arrRwKm = sim.dest.runwayKm || 10;
+  const arrStartX = planeX + (signedRem - (arrRwKm - 1.0)) * RW_PX_PER_KM;
   const arrEndX = planeX + (signedRem + 1.0) * RW_PX_PER_KM;
-  if (arrEndX > -280 && arrStartX < w + 280) {
-    drawPlateauFoundation(ctx, arrStartX, arrEndX, groundY, sim.dest.elevationFt || 0, sim.dest.biome);
-    drawAirportComplex(ctx, arrStartX + 980, groundY, lit, theme, sim.dest.name, sim.dest.biome, sim.dest.elevationFt || 0);
-    drawFiniteRunway(ctx, arrStartX, arrEndX, groundY, sim, theme, true);
+  if (arrEndX > -380 && arrStartX < w + 380) {
+    drawPlateauFoundation(ctx, arrStartX, arrEndX, groundY, sim.dest.elevationFt || 0, sim.dest.biome, sim.dest.tier);
+    drawAirportComplex(ctx, arrStartX + Math.min(980, (arrEndX - arrStartX) * 0.62), groundY, lit, theme, sim.dest);
+    drawFiniteRunway(ctx, arrStartX, arrEndX, groundY, sim, theme, true, sim.dest);
   }
 }
 
-function drawPlateauFoundation(ctx, rwStartX, rwEndX, groundY, elevFt, biome) {
+function drawPlateauFoundation(ctx, rwStartX, rwEndX, groundY, elevFt, biome, tier = 'regional') {
   const visLeft = Math.max(-40, rwStartX);
   const visRight = Math.min(ctx.canvas.width + 40, rwEndX);
   if (visRight <= visLeft) return;
+  const rwH = tier === 'intl' ? 42 : tier === 'local' ? 25 : 35;
 
   if (elevFt >= 250) {
-    // High-altitude cliff / plateau terrace retaining wall under runway
     const wallH = Math.min(64, 18 + elevFt * 0.02);
     ctx.fillStyle = biome === '峡谷' ? '#7c2d12' : biome === '雪山' ? '#475569' : '#57534e';
-    ctx.fillRect(visLeft - 14, groundY + 34, visRight - visLeft + 28, wallH);
+    ctx.fillRect(visLeft - 14, groundY + rwH, visRight - visLeft + 28, wallH);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
     for (let px = Math.floor(visLeft / 85) * 85; px < visRight; px += 85) {
-      ctx.fillRect(px, groundY + 38, 14, wallH - 4);
+      ctx.fillRect(px, groundY + rwH + 4, 14, wallH - 4);
     }
   } else if (biome === '岛屿' || biome === '海岸') {
-    // Coastal seawall breakwater rim
     ctx.fillStyle = '#64748b';
-    ctx.fillRect(visLeft - 10, groundY + 38, visRight - visLeft + 20, 8);
+    ctx.fillRect(visLeft - 10, groundY + rwH + 2, visRight - visLeft + 20, 8);
   }
 }
 
-function drawFiniteRunway(ctx, rwStartX, rwEndX, groundY, sim, theme, isArrival) {
-  const rwWidth = rwEndX - rwStartX;
+function drawFiniteRunway(ctx, rwStartX, rwEndX, groundY, sim, theme, isArrival, city = {}) {
+  const tier = city.tier || 'regional';
+  const style = city.runwayStyle || 'asphalt';
+  const accent = city.accentColor || '#eab308';
   const visLeft = Math.max(-40, rwStartX);
   const visRight = Math.min(ctx.canvas.width + 40, rwEndX);
   if (visRight <= visLeft) return;
 
-  // Approach Lighting System (ALS) strobing rabbit lights ahead of landing threshold
-  if (isArrival && rwStartX > -280) {
-    const pulse = Math.floor(performance.now() / 130) % 6;
-    for (let i = 0; i < 6; i++) {
+  const isIntl = tier === 'intl';
+  const isLocal = tier === 'local';
+  const deckH = isIntl ? 42 : isLocal ? 25 : 35;
+  const apronPad = isIntl ? 5 : isLocal ? 2.5 : 4;
+
+  // Approach Lighting System scaled by Airport Tier
+  if (isArrival && rwStartX > -320) {
+    const pulseCount = isIntl ? 8 : isLocal ? 3 : 6;
+    const pulse = Math.floor(performance.now() / 130) % pulseCount;
+    for (let i = 0; i < pulseCount; i++) {
       const ax = rwStartX - 24 - i * 32;
-      ctx.fillStyle = i === pulse ? '#ffffff' : 'rgba(254, 240, 138, 0.72)';
+      ctx.fillStyle = i === pulse ? '#ffffff' : isLocal ? 'rgba(251, 146, 60, 0.68)' : 'rgba(254, 240, 138, 0.78)';
       ctx.beginPath();
-      ctx.arc(ax, groundY + 14, i === pulse ? 4.2 : 2.6, 0, Math.PI * 2);
+      ctx.arc(ax, groundY + deckH * 0.44, i === pulse ? 4.4 : 2.6, 0, Math.PI * 2);
       ctx.fill();
+      if (isIntl && i % 2 === 1) {
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        ctx.fillRect(ax - 2, groundY + 4, 4, deckH - 8);
+      }
     }
   }
 
-  // Concrete apron shoulders & finite asphalt deck
-  ctx.fillStyle = '#94a3b8';
-  ctx.fillRect(visLeft, groundY - 4, visRight - visLeft, 44);
-  ctx.fillStyle = theme === 'snow' ? '#475569' : '#262b33';
-  ctx.fillRect(visLeft, groundY - 1, visRight - visLeft, 36);
+  // Apron shoulders & Tarmac deck color by surface type
+  const apronColor = style === 'coral' ? '#e7d5b8' : style === 'sandstone' ? '#b88963' : style === 'timber_pad' ? '#785a3c' : '#94a3b8';
+  const deckColor =
+    theme === 'snow' || style === 'snow_grooved'
+      ? '#475569'
+      : style === 'coral'
+      ? '#d6bfa3'
+      : style === 'sandstone'
+      ? '#5c3c28'
+      : style === 'timber_pad'
+      ? '#44403c'
+      : style === 'concrete'
+      ? '#334155'
+      : '#262b33';
 
-  // Edge yellow shoulder stripes (bounded cleanly inside runway)
-  ctx.fillStyle = '#eab308';
-  ctx.fillRect(visLeft, groundY + 1, visRight - visLeft, 2);
-  ctx.fillRect(visLeft, groundY + 31, visRight - visLeft, 2);
+  ctx.fillStyle = apronColor;
+  ctx.fillRect(visLeft, groundY - apronPad, visRight - visLeft, deckH + apronPad * 2);
+  ctx.fillStyle = deckColor;
+  ctx.fillRect(visLeft, groundY - 1, visRight - visLeft, deckH);
 
-  // Blast-pad yellow chevrons at start & end of 10 km runway
-  ctx.strokeStyle = '#facc15';
-  ctx.lineWidth = 2.4;
+  // Concrete / snow groove expansion joints on heavy-duty runways
+  if (style === 'concrete' || style === 'snow_grooved') {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    const seamStart = Math.max(rwStartX + 40, Math.floor((visLeft - rwStartX) / 55) * 55 + rwStartX);
+    for (let sx = seamStart; sx < Math.min(rwEndX - 40, visRight); sx += 55) {
+      ctx.fillRect(sx, groundY - 1, 2, deckH);
+    }
+  }
+
+  // Edge shoulder stripes
+  ctx.fillStyle = isLocal ? accent : '#eab308';
+  ctx.fillRect(visLeft, groundY + 1, visRight - visLeft, isLocal ? 1.5 : 2.2);
+  ctx.fillRect(visLeft, groundY + deckH - 4, visRight - visLeft, isLocal ? 1.5 : 2.2);
+
+  // Blast-pad chevrons
+  ctx.strokeStyle = isLocal ? '#fde68a' : '#facc15';
+  ctx.lineWidth = isLocal ? 1.8 : 2.4;
   [rwStartX + 8, rwEndX - 46].forEach((bx, endIdx) => {
     if (bx + 44 < visLeft || bx > visRight) return;
     for (let cx = 0; cx < 34; cx += 11) {
       ctx.beginPath();
       if (endIdx === 0) {
-        ctx.moveTo(bx + cx + 10, groundY + 5);
-        ctx.lineTo(bx + cx, groundY + 16);
-        ctx.lineTo(bx + cx + 10, groundY + 27);
+        ctx.moveTo(bx + cx + 10, groundY + 4);
+        ctx.lineTo(bx + cx, groundY + deckH * 0.5);
+        ctx.lineTo(bx + cx + 10, groundY + deckH - 5);
       } else {
-        ctx.moveTo(bx + cx, groundY + 5);
-        ctx.lineTo(bx + cx + 10, groundY + 16);
-        ctx.lineTo(bx + cx, groundY + 27);
+        ctx.moveTo(bx + cx, groundY + 4);
+        ctx.lineTo(bx + cx + 10, groundY + deckH * 0.5);
+        ctx.lineTo(bx + cx, groundY + deckH - 5);
       }
       ctx.stroke();
     }
   });
 
-  // Runway threshold piano keys (at both ends)
+  // Runway threshold piano keys
   ctx.fillStyle = '#f8fafc';
+  const bars = isIntl ? 5 : isLocal ? 3 : 4;
+  const barGap = (deckH - 10) / bars;
   [rwStartX + 54, rwEndX - 84].forEach(px => {
     if (px + 32 < visLeft || px > visRight) return;
-    for (let bar = 0; bar < 4; bar++) {
-      ctx.fillRect(px, groundY + 5 + bar * 6.5, 28, 3.6);
+    for (let bar = 0; bar < bars; bar++) {
+      ctx.fillRect(px, groundY + 4 + bar * barGap, isLocal ? 20 : 28, Math.max(2.5, barGap * 0.55));
     }
   });
 
-  // Runway designation numbers ("09" / "27")
+  // Runway designation ("09L/27R" for intl, "09/27" regional, "05/23" local)
   ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 12px sans-serif';
+  ctx.font = `bold ${isLocal ? 10 : 12}px sans-serif`;
   ctx.textAlign = 'center';
+  const lblL = isIntl ? '09L' : isLocal ? '05' : '09';
+  const lblR = isIntl ? '27R' : isLocal ? '23' : '27';
   if (rwStartX + 104 >= visLeft && rwStartX + 104 <= visRight) {
-    ctx.fillText('09', rwStartX + 104, groundY + 20);
+    ctx.fillText(lblL, rwStartX + 104, groundY + deckH * 0.62);
   }
   if (rwEndX - 104 >= visLeft && rwEndX - 104 <= visRight) {
-    ctx.fillText('27', rwEndX - 104, groundY + 20);
+    ctx.fillText(lblR, rwEndX - 104, groundY + deckH * 0.62);
   }
   ctx.textAlign = 'left';
 
-  // Touchdown zone aiming blocks
-  [rwStartX + 210, rwEndX - 246].forEach(tx => {
-    if (tx + 36 < visLeft || tx > visRight) return;
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(tx, groundY + 6, 36, 4.5);
-    ctx.fillRect(tx, groundY + 22, 36, 4.5);
-  });
+  // Touchdown zone aiming blocks (intl + regional)
+  if (!isLocal) {
+    [rwStartX + 210, rwEndX - 246].forEach(tx => {
+      if (tx + 36 < visLeft || tx > visRight) return;
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(tx, groundY + 5, 36, 4.5);
+      ctx.fillRect(tx, groundY + deckH - 10, 36, 4.5);
+    });
+  }
 
-  // Centerline dashes anchored strictly inside [rwStartX + 125 .. rwEndX - 125]
+  // Centerline dashes
   const dashStart = Math.max(rwStartX + 125, Math.floor((visLeft - rwStartX) / 72) * 72 + rwStartX);
   const dashEnd = Math.min(rwEndX - 125, visRight);
   ctx.fillStyle = '#f8fafc';
   for (let x = dashStart; x < dashEnd; x += 72) {
-    ctx.fillRect(x, groundY + 14.5, 38, 4);
+    ctx.fillRect(x, groundY + deckH * 0.45, isLocal ? 26 : 38, isLocal ? 3 : 4);
   }
 
-  // Edge lights bounded strictly to runway length
-  const lightStart = Math.max(rwStartX + 50, Math.floor((visLeft - rwStartX) / 110) * 110 + rwStartX);
-  for (let lx = lightStart; lx <= Math.min(rwEndX - 50, visRight); lx += 110) {
-    ctx.fillStyle = sim.wetRunway ? '#7dd3fc' : '#fef08a';
-    ctx.beginPath();
-    ctx.arc(lx, groundY + 2, 2.6, 0, Math.PI * 2);
-    ctx.fill();
-    if (theme === 'night') {
-      ctx.fillStyle = 'rgba(254, 240, 138, 0.22)';
+  // Edge lights or rustic orange cones on local fields
+  const lightStep = isIntl ? 95 : isLocal ? 130 : 110;
+  const lightStart = Math.max(rwStartX + 50, Math.floor((visLeft - rwStartX) / lightStep) * lightStep + rwStartX);
+  for (let lx = lightStart; lx <= Math.min(rwEndX - 50, visRight); lx += lightStep) {
+    if (isLocal) {
+      ctx.fillStyle = '#f97316';
       ctx.beginPath();
-      ctx.arc(lx, groundY + 2, 8.5, 0, Math.PI * 2);
+      ctx.moveTo(lx - 3, groundY + 3);
+      ctx.lineTo(lx, groundY - 3);
+      ctx.lineTo(lx + 3, groundY + 3);
+      ctx.closePath();
       ctx.fill();
+    } else {
+      ctx.fillStyle = sim.wetRunway ? '#7dd3fc' : '#fef08a';
+      ctx.beginPath();
+      ctx.arc(lx, groundY + 2, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      if (theme === 'night' || isIntl) {
+        ctx.fillStyle = 'rgba(254, 240, 138, 0.24)';
+        ctx.beginPath();
+        ctx.arc(lx, groundY + 2, 8.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 
-  // Green threshold lights (start) & Red end-of-runway stop lights (end)
+  // Green threshold lights (start) & Red stop lights (end)
   if (rwStartX + 48 >= visLeft && rwStartX + 48 <= visRight) {
     ctx.fillStyle = '#22c55e';
-    for (let ly = groundY + 4; ly <= groundY + 28; ly += 8) {
-      ctx.beginPath(); ctx.arc(rwStartX + 48, ly, 2.8, 0, Math.PI * 2); ctx.fill();
+    for (let ly = groundY + 4; ly <= groundY + deckH - 4; ly += 8) {
+      ctx.beginPath(); ctx.arc(rwStartX + 48, ly, 2.6, 0, Math.PI * 2); ctx.fill();
     }
   }
   if (rwEndX - 48 >= visLeft && rwEndX - 48 <= visRight) {
     ctx.fillStyle = '#ef4444';
-    for (let ly = groundY + 4; ly <= groundY + 28; ly += 8) {
-      ctx.beginPath(); ctx.arc(rwEndX - 48, ly, 2.8, 0, Math.PI * 2); ctx.fill();
+    for (let ly = groundY + 4; ly <= groundY + deckH - 4; ly += 8) {
+      ctx.beginPath(); ctx.arc(rwEndX - 48, ly, 2.6, 0, Math.PI * 2); ctx.fill();
     }
   }
 }
@@ -763,316 +817,366 @@ function drawPineTree(ctx, tx, groundY, snowDusted) {
   ctx.restore();
 }
 
-function drawAirportComplex(ctx, anchorX, groundY, lit, theme, cityName = '', biome = '海岸', elevFt = 0) {
+function drawAirportLandmark(ctx, anchorX, groundY, city, lit) {
+  const lx = anchorX + 168;
+  const accent = city.accentColor || '#38bdf8';
+  const lm = city.landmark || 'lightship_dock';
+  ctx.save();
+  switch (lm) {
+    case 'ferris_wheel': {
+      const cx = lx + 26, cy = groundY - 46, r = 34;
+      ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(cx - 18, groundY); ctx.lineTo(cx, cy); ctx.lineTo(cx + 18, groundY); ctx.stroke();
+      ctx.strokeStyle = accent; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+      const rot = performance.now() * 0.0005;
+      for (let i = 0; i < 8; i++) {
+        const a = rot + (i * Math.PI) / 4;
+        const gx = cx + Math.cos(a) * r, gy = cy + Math.sin(a) * r;
+        ctx.strokeStyle = 'rgba(203,213,225,0.6)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(gx, gy); ctx.stroke();
+        ctx.fillStyle = lit ? '#fde047' : '#f43f5e';
+        ctx.beginPath(); ctx.arc(gx, gy, 3.8, 0, Math.PI * 2); ctx.fill();
+      }
+      break;
+    }
+    case 'coral_arch': {
+      ctx.strokeStyle = '#fb7185'; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.arc(lx + 12, groundY, 26, Math.PI, 0); ctx.stroke();
+      ctx.fillStyle = '#fef3c7'; ctx.fillRect(lx - 22, groundY - 6, 68, 6);
+      break;
+    }
+    case 'harbor_crane': {
+      ctx.strokeStyle = '#ea580c'; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.moveTo(lx, groundY); ctx.lineTo(lx, groundY - 78); ctx.lineTo(lx + 54, groundY - 68); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(lx, groundY - 58); ctx.lineTo(lx + 42, groundY - 70); ctx.stroke();
+      ctx.fillStyle = '#0284c7'; ctx.fillRect(lx + 26, groundY - 22, 22, 16);
+      break;
+    }
+    case 'palm_villa': {
+      ctx.fillStyle = '#92400e'; ctx.fillRect(lx, groundY - 14, 4, 14); ctx.fillRect(lx + 28, groundY - 14, 4, 14);
+      ctx.fillStyle = '#fef3c7'; ctx.fillRect(lx - 4, groundY - 32, 40, 18);
+      ctx.fillStyle = '#b45309';
+      ctx.beginPath(); ctx.moveTo(lx - 10, groundY - 32); ctx.lineTo(lx + 16, groundY - 48); ctx.lineTo(lx + 42, groundY - 32); ctx.closePath(); ctx.fill();
+      break;
+    }
+    case 'wind_turbine': {
+      [lx, lx + 34].forEach((wx, idx) => {
+        const h = idx === 0 ? 78 : 60;
+        ctx.fillStyle = '#f8fafc'; ctx.fillRect(wx - 2, groundY - h, 4, h);
+        const a0 = performance.now() * 0.003 + idx;
+        ctx.save(); ctx.translate(wx, groundY - h);
+        for (let b = 0; b < 3; b++) {
+          ctx.rotate((Math.PI * 2) / 3);
+          ctx.fillStyle = '#e2e8f0';
+          ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(2.5, -24); ctx.lineTo(-2.5, -22); ctx.closePath(); ctx.fill();
+        }
+        ctx.restore();
+      });
+      break;
+    }
+    case 'ranger_lookout':
+    case 'fire_tower': {
+      ctx.strokeStyle = '#78350f'; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(lx - 10, groundY); ctx.lineTo(lx - 5, groundY - 54); ctx.moveTo(lx + 14, groundY); ctx.lineTo(lx + 9, groundY - 54); ctx.stroke();
+      ctx.fillStyle = '#92400e'; ctx.fillRect(lx - 11, groundY - 70, 26, 16);
+      ctx.fillStyle = lit ? '#fde047' : '#bae6fd'; ctx.fillRect(lx - 7, groundY - 66, 18, 8);
+      ctx.fillStyle = '#14532d';
+      ctx.beginPath(); ctx.moveTo(lx - 15, groundY - 70); ctx.lineTo(lx + 2, groundY - 82); ctx.lineTo(lx + 19, groundY - 70); ctx.closePath(); ctx.fill();
+      break;
+    }
+    case 'cable_car': {
+      ctx.fillStyle = '#475569'; ctx.fillRect(lx, groundY - 68, 5, 68);
+      ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(lx - 40, groundY - 56); ctx.lineTo(lx + 58, groundY - 76); ctx.stroke();
+      ctx.fillStyle = '#ef4444'; ctx.fillRect(lx + 12, groundY - 66, 16, 12);
+      break;
+    }
+    case 'volcano_crater': {
+      ctx.fillStyle = '#57534e';
+      ctx.beginPath(); ctx.moveTo(lx - 26, groundY); ctx.lineTo(lx + 2, groundY - 68); ctx.lineTo(lx + 18, groundY - 68); ctx.lineTo(lx + 46, groundY); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#ef4444'; ctx.fillRect(lx + 3, groundY - 70, 14, 4);
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
+      ctx.beginPath(); ctx.arc(lx + 10, groundY - 84, 10, 0, Math.PI * 2); ctx.arc(lx + 18, groundY - 96, 13, 0, Math.PI * 2); ctx.fill();
+      break;
+    }
+    case 'desert_obelisk':
+    case 'mountain_monument': {
+      ctx.fillStyle = lm === 'desert_obelisk' ? '#eab308' : '#cbd5e1';
+      ctx.beginPath(); ctx.moveTo(lx - 8, groundY); ctx.lineTo(lx - 4, groundY - 76); ctx.lineTo(lx + 2, groundY - 92); ctx.lineTo(lx + 8, groundY - 76); ctx.lineTo(lx + 12, groundY); ctx.closePath(); ctx.fill();
+      break;
+    }
+    case 'sail_spires': {
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath(); ctx.moveTo(lx, groundY); ctx.quadraticCurveTo(lx + 30, groundY - 46, lx + 4, groundY - 88); ctx.lineTo(lx - 2, groundY); ctx.fill();
+      ctx.fillStyle = accent;
+      ctx.beginPath(); ctx.moveTo(lx + 22, groundY); ctx.quadraticCurveTo(lx + 44, groundY - 34, lx + 24, groundY - 66); ctx.lineTo(lx + 18, groundY); ctx.fill();
+      break;
+    }
+    case 'canyon_bridge': {
+      ctx.fillStyle = '#9a3412'; ctx.fillRect(lx - 20, groundY - 48, 8, 48); ctx.fillRect(lx + 36, groundY - 48, 8, 48);
+      ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(lx + 12, groundY - 10, 26, Math.PI, 0); ctx.stroke();
+      ctx.fillStyle = '#475569'; ctx.fillRect(lx - 26, groundY - 36, 76, 5);
+      break;
+    }
+    case 'lake_pavilion': {
+      ctx.fillStyle = '#0284c7'; ctx.fillRect(lx - 18, groundY - 6, 62, 6);
+      ctx.fillStyle = '#f8fafc'; ctx.fillRect(lx - 4, groundY - 32, 34, 26);
+      ctx.fillStyle = '#0f766e';
+      ctx.beginPath(); ctx.moveTo(lx - 12, groundY - 32); ctx.lineTo(lx + 13, groundY - 52); ctx.lineTo(lx + 38, groundY - 32); ctx.closePath(); ctx.fill();
+      break;
+    }
+    case 'blast_furnace': {
+      ctx.fillStyle = '#334155'; ctx.fillRect(lx - 8, groundY - 72, 18, 72); ctx.fillRect(lx + 16, groundY - 54, 14, 54);
+      ctx.fillStyle = '#f97316'; ctx.fillRect(lx - 4, groundY - 75, 10, 4);
+      break;
+    }
+    case 'ski_jump': {
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(lx + 38, groundY - 72); ctx.quadraticCurveTo(lx + 14, groundY - 18, lx - 14, groundY - 24); ctx.stroke();
+      ctx.strokeStyle = '#475569'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(lx + 36, groundY); ctx.lineTo(lx + 36, groundY - 72); ctx.stroke();
+      break;
+    }
+    case 'oasis_dome': {
+      ctx.fillStyle = '#fef3c7'; ctx.fillRect(lx - 10, groundY - 36, 48, 36);
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath(); ctx.arc(lx + 14, groundY - 36, 20, Math.PI, 0); ctx.fill();
+      ctx.fillStyle = '#f8fafc'; ctx.fillRect(lx + 13, groundY - 64, 2, 10);
+      break;
+    }
+    case 'metro_tv_tower': {
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath(); ctx.moveTo(lx - 6, groundY); ctx.lineTo(lx - 2, groundY - 125); ctx.lineTo(lx + 6, groundY - 125); ctx.lineTo(lx + 10, groundY); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#6366f1'; ctx.beginPath(); ctx.arc(lx + 2, groundY - 82, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = lit ? '#fde047' : '#38bdf8'; ctx.fillRect(lx - 6, groundY - 85, 16, 6);
+      ctx.fillStyle = '#ef4444'; ctx.fillRect(lx + 1, groundY - 142, 2, 18);
+      break;
+    }
+    case 'aurora_observatory':
+    case 'radar_dish': {
+      ctx.fillStyle = '#334155'; ctx.fillRect(lx - 10, groundY - 22, 28, 22);
+      ctx.fillStyle = lm === 'aurora_observatory' ? '#e2e8f0' : '#f8fafc';
+      ctx.beginPath(); ctx.arc(lx + 4, groundY - 24, 18, Math.PI, 0); ctx.fill();
+      if (lm === 'radar_dish') {
+        ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(lx + 4, groundY - 52, 15, 0.3, Math.PI - 0.3); ctx.stroke();
+      }
+      break;
+    }
+    case 'dune_arch': {
+      ctx.strokeStyle = '#c2410c'; ctx.lineWidth = 9;
+      ctx.beginPath(); ctx.arc(lx + 14, groundY, 24, Math.PI, 0); ctx.stroke();
+      break;
+    }
+    case 'iceberg_spire': {
+      ctx.fillStyle = '#bae6fd';
+      ctx.beginPath(); ctx.moveTo(lx - 12, groundY); ctx.lineTo(lx + 4, groundY - 86); ctx.lineTo(lx + 20, groundY - 46); ctx.lineTo(lx + 32, groundY); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.moveTo(lx - 12, groundY); ctx.lineTo(lx + 4, groundY - 86); ctx.lineTo(lx + 4, groundY); ctx.closePath(); ctx.fill();
+      break;
+    }
+    default: {
+      // Beacon lighthouse (far_bay / fjord_lighthouse)
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(lx - 8, groundY); ctx.lineTo(lx - 4, groundY - 62); ctx.lineTo(lx + 4, groundY - 62); ctx.lineTo(lx + 8, groundY); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#ef4444'; ctx.fillRect(lx - 6, groundY - 40, 12, 12);
+      ctx.fillStyle = '#fde047'; ctx.fillRect(lx - 4, groundY - 68, 8, 6);
+    }
+  }
+  ctx.restore();
+}
+
+function drawAirportComplex(ctx, anchorX, groundY, lit, theme, cityObj = {}) {
+  const cityName = typeof cityObj === 'string' ? cityObj : (cityObj.name || '');
+  const biome = cityObj.biome || '海岸';
+  const elevFt = cityObj.elevationFt || 0;
+  const tier = cityObj.tier || 'regional';
+  const rwKm = cityObj.runwayKm || 10;
+  const accent = cityObj.accentColor || '#38bdf8';
+
   ctx.save();
   const isSnow = biome === '雪山';
   const isDesert = biome === '沙漠' || biome === '峡谷';
   const isUrban = biome === '都市';
   const isCoast = biome === '海岸' || biome === '岛屿';
+  const isIntl = tier === 'intl';
+  const isLocal = tier === 'local';
 
-  // 1. Maintenance Hangar (left of terminal, snow-covered or desert-tinted by biome)
-  const hangarX = anchorX - 370;
-  ctx.fillStyle = isDesert ? '#c99b72' : isSnow ? '#475569' : '#64748b';
-  ctx.fillRect(hangarX, groundY - 56, 118, 56);
-  // Arched hangar roof (steep A-frame in snow/forest, arched in coast/urban, flat dome in desert)
-  ctx.fillStyle = isDesert ? '#9a6b47' : '#334155';
-  ctx.beginPath();
-  if (isSnow) {
-    ctx.moveTo(hangarX - 8, groundY - 56);
-    ctx.lineTo(hangarX + 59, groundY - 84);
-    ctx.lineTo(hangarX + 126, groundY - 56);
-  } else {
-    ctx.moveTo(hangarX - 6, groundY - 56);
-    ctx.quadraticCurveTo(hangarX + 59, groundY - 78, hangarX + 124, groundY - 56);
-  }
-  ctx.closePath();
-  ctx.fill();
-  if (isSnow) {
-    ctx.fillStyle = '#f8fafc';
+  // 1. Maintenance Hangar(s) scaled by tier (Double arch for Intl, single compact Nissen for Local)
+  const hangarCount = isIntl ? 2 : 1;
+  const hangarW = isIntl ? 114 : isLocal ? 74 : 104;
+  const hangarH = isIntl ? 62 : isLocal ? 38 : 54;
+  const hangarStart = isIntl ? anchorX - 420 : isLocal ? anchorX - 245 : anchorX - 350;
+
+  for (let hi = 0; hi < hangarCount; hi++) {
+    const hx = hangarStart + hi * (hangarW + 10);
+    ctx.fillStyle = isDesert ? '#c99b72' : isSnow ? '#475569' : '#64748b';
+    ctx.fillRect(hx, groundY - hangarH, hangarW, hangarH);
+    ctx.fillStyle = isDesert ? '#9a6b47' : '#334155';
     ctx.beginPath();
-    ctx.moveTo(hangarX - 8, groundY - 56);
-    ctx.lineTo(hangarX + 59, groundY - 84);
-    ctx.lineTo(hangarX + 126, groundY - 56);
-    ctx.lineTo(hangarX + 114, groundY - 56);
-    ctx.lineTo(hangarX + 59, groundY - 78);
-    ctx.lineTo(hangarX + 4, groundY - 56);
+    if (isSnow) {
+      ctx.moveTo(hx - 6, groundY - hangarH);
+      ctx.lineTo(hx + hangarW * 0.5, groundY - hangarH - (isLocal ? 16 : 26));
+      ctx.lineTo(hx + hangarW + 6, groundY - hangarH);
+    } else {
+      ctx.moveTo(hx - 5, groundY - hangarH);
+      ctx.quadraticCurveTo(hx + hangarW * 0.5, groundY - hangarH - (isLocal ? 14 : 22), hx + hangarW + 5, groundY - hangarH);
+    }
     ctx.closePath();
     ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(hx + 12, groundY - hangarH * 0.72, hangarW - 24, hangarH * 0.72);
+    if (lit) {
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.25)';
+      ctx.fillRect(hx + 14, groundY - hangarH * 0.7, hangarW - 28, hangarH * 0.7);
+    }
+    ctx.fillStyle = accent;
+    ctx.fillRect(hx + 10, groundY - hangarH * 0.75, hangarW - 20, 3);
   }
-  // Steel ribs
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 1.4;
-  for (let rx = hangarX + 16; rx < hangarX + 110; rx += 22) {
-    ctx.beginPath(); ctx.moveTo(rx, groundY - 56); ctx.lineTo(rx, groundY); ctx.stroke();
-  }
-  // Open dark hangar bay & warm interior work lights
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(hangarX + 20, groundY - 40, 78, 40);
-  if (lit) {
-    ctx.fillStyle = 'rgba(253, 224, 71, 0.25)';
-    ctx.fillRect(hangarX + 22, groundY - 38, 74, 38);
-  }
-  ctx.fillStyle = '#f59e0b';
-  ctx.fillRect(hangarX + 18, groundY - 43, 82, 3);
 
-  // 2. Aviation Fuel Farm + Animated Windsock
-  const fuelX = anchorX - 242;
-  [0, 1].forEach(idx => {
-    const ty = groundY - 12 - idx * 14;
-    ctx.fillStyle = '#f1f5f9';
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect(fuelX, ty, 38, 11, 5);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#ef4444';
-    ctx.fillRect(fuelX + 15, ty + 1, 6, 9);
-  });
-  // Windsock pole & fluttering sock
-  const wsX = fuelX + 46;
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(wsX, groundY); ctx.lineTo(wsX, groundY - 46); ctx.stroke();
+  // 2. Fuel Tanks + Windsock
+  const fuelX = anchorX - (isLocal ? 158 : 220);
+  if (!isLocal) {
+    [0, 1].forEach(idx => {
+      const ty = groundY - 12 - idx * 14;
+      ctx.fillStyle = '#f1f5f9'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect(fuelX, ty, 38, 11, 5); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = accent; ctx.fillRect(fuelX + 15, ty + 1, 6, 9);
+    });
+  }
+  const wsX = fuelX + (isLocal ? 8 : 44);
+  ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(wsX, groundY); ctx.lineTo(wsX, groundY - 44); ctx.stroke();
   const wave = Math.sin(performance.now() * 0.008) * 3;
   ctx.fillStyle = '#f97316';
-  ctx.beginPath();
-  ctx.moveTo(wsX, groundY - 45);
-  ctx.lineTo(wsX + 22, groundY - 42 + wave);
-  ctx.lineTo(wsX + 22, groundY - 36 + wave);
-  ctx.lineTo(wsX, groundY - 37);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(wsX + 7, groundY - 43 + wave * 0.3, 6, 5.5);
+  ctx.beginPath(); ctx.moveTo(wsX, groundY - 43); ctx.lineTo(wsX + 20, groundY - 40 + wave); ctx.lineTo(wsX + 20, groundY - 35 + wave); ctx.lineTo(wsX, groundY - 36); ctx.closePath(); ctx.fill();
 
-  // 3. Grand Biome-Differentiated International Terminal
-  const termX = anchorX - 180;
-  const termW = isUrban ? 248 : 228;
-  // Base concrete / sandstone / timber concourse
-  ctx.fillStyle = isDesert ? '#f3d5b5' : isSnow ? '#e2e8f0' : isUrban ? '#cbd5e1' : '#f1f5f9';
-  ctx.fillRect(termX, groundY - 64, termW, 64);
-  // Lower stone fascia
+  // 3. Terminal Complex dramatically differentiated by Airport Tier!
+  const termX = isIntl ? anchorX - 165 : isLocal ? anchorX - 115 : anchorX - 155;
+  const termW = isIntl ? 290 : isLocal ? 128 : 210;
+  const termH = isIntl ? 74 : isLocal ? 42 : 60;
+
+  ctx.fillStyle = isDesert ? '#f3d5b5' : isSnow ? '#e2e8f0' : isUrban ? '#cbd5e1' : isLocal ? '#fde68a' : '#f1f5f9';
+  ctx.fillRect(termX, groundY - termH, termW, termH);
   ctx.fillStyle = isDesert ? '#b47a4c' : isSnow ? '#64748b' : '#94a3b8';
-  ctx.fillRect(termX, groundY - 16, termW, 16);
+  ctx.fillRect(termX, groundY - 14, termW, 14);
 
-  if (isSnow) {
-    // Steep alpine timber chalet roof with snow drift
+  if (isLocal) {
+    // Cozy boutique sloped timber / coral gable roof
+    ctx.fillStyle = isDesert ? '#9a3412' : '#78350f';
+    ctx.beginPath();
+    ctx.moveTo(termX - 10, groundY - termH);
+    ctx.lineTo(termX + termW * 0.5, groundY - termH - 20);
+    ctx.lineTo(termX + termW + 10, groundY - termH);
+    ctx.closePath();
+    ctx.fill();
+  } else if (isSnow) {
     ctx.fillStyle = '#451a03';
     ctx.beginPath();
-    ctx.moveTo(termX - 18, groundY - 64);
-    ctx.lineTo(termX + termW * 0.5, groundY - 96);
-    ctx.lineTo(termX + termW + 18, groundY - 64);
-    ctx.closePath();
-    ctx.fill();
+    ctx.moveTo(termX - 16, groundY - termH); ctx.lineTo(termX + termW * 0.5, groundY - termH - 30); ctx.lineTo(termX + termW + 16, groundY - termH); ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#f8fafc';
-    ctx.beginPath();
-    ctx.moveTo(termX - 18, groundY - 64);
-    ctx.lineTo(termX + termW * 0.5, groundY - 96);
-    ctx.lineTo(termX + termW + 18, groundY - 64);
-    ctx.lineTo(termX + termW + 6, groundY - 62);
-    ctx.lineTo(termX + termW * 0.5, groundY - 88);
-    ctx.lineTo(termX - 6, groundY - 62);
-    ctx.closePath();
-    ctx.fill();
-  } else if (isDesert) {
-    // Sandstone flat roof with cooling domes
-    ctx.fillStyle = '#9a6b47';
-    ctx.fillRect(termX - 8, groundY - 68, termW + 16, 7);
-    ctx.fillStyle = '#e7c6a5';
-    [termX + 44, termX + termW - 44].forEach(dx => {
-      ctx.beginPath(); ctx.arc(dx, groundY - 68, 18, Math.PI, 0); ctx.fill();
-    });
-  } else if (isUrban) {
-    // Megacity sleek high-rise twin wings + skybridge
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(termX + 8, groundY - 94, 62, 32);
-    ctx.fillRect(termX + termW - 70, groundY - 94, 62, 32);
-    ctx.fillStyle = lit ? '#fde047' : '#38bdf8';
-    ctx.fillRect(termX + 16, groundY - 86, 46, 18);
-    ctx.fillRect(termX + termW - 62, groundY - 86, 46, 18);
+    ctx.fillRect(termX - 10, groundY - termH - 3, termW + 20, 5);
+  } else if (isIntl || isUrban) {
+    // International dual-wing glass rooftop crown + signature colored trim
     ctx.fillStyle = '#1e293b';
-    ctx.fillRect(termX + 70, groundY - 82, termW - 140, 10);
+    ctx.fillRect(termX + 10, groundY - termH - 28, 72, 28);
+    ctx.fillRect(termX + termW - 82, groundY - termH - 28, 72, 28);
+    ctx.fillStyle = lit ? '#fde047' : accent;
+    ctx.fillRect(termX + 18, groundY - termH - 21, 56, 16);
+    ctx.fillRect(termX + termW - 74, groundY - termH - 21, 56, 16);
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(termX - 14, groundY - termH - 5, termW + 28, 6);
   } else {
-    // Sweeping coastal / forest cantilevered canopy roof
+    // Sweeping regional cantilevered canopy roof
     ctx.fillStyle = isCoast ? '#0f766e' : '#1e293b';
     ctx.beginPath();
-    ctx.moveTo(termX - 18, groundY - 64);
-    ctx.quadraticCurveTo(termX + termW * 0.5, groundY - 86, termX + termW + 22, groundY - 68);
-    ctx.lineTo(termX + termW + 14, groundY - 58);
-    ctx.quadraticCurveTo(termX + termW * 0.5, groundY - 72, termX - 12, groundY - 56);
+    ctx.moveTo(termX - 16, groundY - termH);
+    ctx.quadraticCurveTo(termX + termW * 0.5, groundY - termH - 22, termX + termW + 18, groundY - termH - 4);
+    ctx.lineTo(termX + termW + 10, groundY - termH + 5);
+    ctx.quadraticCurveTo(termX + termW * 0.5, groundY - termH - 9, termX - 10, groundY - termH + 6);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = lit ? '#bae6fd' : '#38bdf8';
-    ctx.fillRect(termX + 28, groundY - 72, 64, 4);
-    ctx.fillRect(termX + 124, groundY - 72, 64, 4);
+    ctx.fillStyle = accent;
+    ctx.fillRect(termX + 24, groundY - termH - 7, termW - 48, 3.5);
   }
 
-  // Illuminated Terminal Airport Signboard (with real terrain elevation!)
+  // Airport Signboard showing genuine Tier & Runway km!
   if (cityName) {
-    const signW = 148;
+    const signW = Math.max(114, termW * 0.72);
     const signX = termX + (termW - signW) * 0.5;
     ctx.fillStyle = '#0f172a';
-    ctx.fillRect(signX, groundY - 62, signW, 13);
-    ctx.fillStyle = '#fde047';
+    ctx.fillRect(signX, groundY - termH + 2, signW, 13);
+    ctx.fillStyle = isIntl ? '#fde047' : isLocal ? '#86efac' : '#e0f2fe';
     ctx.font = 'bold 8px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`${cityName}国际机场 · ${elevFt}ft`, termX + termW * 0.5, groundY - 52.5);
+    const badgeTxt = isIntl ? `${cityName}国际枢纽 · ${rwKm}km` : isLocal ? `${cityName}地方机场 · ${rwKm}km` : `${cityName}干线机场 · ${rwKm}km`;
+    ctx.fillText(badgeTxt, termX + termW * 0.5, groundY - termH + 11);
     ctx.textAlign = 'left';
   }
 
-  // Two-story glass curtain wall with steel mullions
-  const glassGrad = ctx.createLinearGradient(0, groundY - 48, 0, groundY - 16);
-  if (lit || isSnow) {
-    glassGrad.addColorStop(0, '#fde68a');
-    glassGrad.addColorStop(1, '#f59e0b');
-  } else {
-    glassGrad.addColorStop(0, '#7dd3fc');
-    glassGrad.addColorStop(1, '#0284c7');
-  }
+  // Glass Curtain Wall Windows
+  const glassGrad = ctx.createLinearGradient(0, groundY - termH + 16, 0, groundY - 14);
+  if (lit || isSnow) { glassGrad.addColorStop(0, '#fde68a'); glassGrad.addColorStop(1, '#f59e0b'); }
+  else { glassGrad.addColorStop(0, '#7dd3fc'); glassGrad.addColorStop(1, '#0284c7'); }
   ctx.fillStyle = glassGrad;
-  ctx.fillRect(termX + 10, groundY - 48, termW - 20, 32);
-  ctx.fillStyle = '#334155';
-  ctx.fillRect(termX + 10, groundY - 33, termW - 20, 2.2); // Mezzanine deck bar
-  ctx.strokeStyle = '#1e293b';
-  ctx.lineWidth = 1.4;
-  for (let mx = termX + 28; mx < termX + termW - 14; mx += 20) {
-    ctx.beginPath(); ctx.moveTo(mx, groundY - 48); ctx.lineTo(mx, groundY - 16); ctx.stroke();
+  ctx.fillRect(termX + 8, groundY - termH + 17, termW - 16, termH - 31);
+
+  // Jetbridges (3-4 on Intl, 2 on Regional, Mobile Stair Truck only on Local)
+  if (!isLocal) {
+    const jOffsets = isIntl ? [termX + termW - 4, termX + termW - 58, termX + termW - 112] : [termX + termW - 4, termX + termW - 60];
+    jOffsets.forEach((jx, idx) => {
+      const jw = idx === 0 ? 44 : 34;
+      const jy = idx === 0 ? groundY - 32 : groundY - 26;
+      ctx.fillStyle = '#cbd5e1'; ctx.fillRect(jx, jy, jw, 9);
+      ctx.fillStyle = lit ? '#fef08a' : accent; ctx.fillRect(jx + 6, jy + 2, jw - 14, 4);
+      ctx.fillStyle = '#475569'; ctx.fillRect(jx + jw - 8, jy + 9, 4, groundY - (jy + 9));
+    });
+  } else {
+    drawBoardingTruck(ctx, termX + termW + 18, groundY);
   }
 
-  // Articulated Glass Jetbridges (3 for Megacity hubs, 2 for standard)
-  const jOffsets = isUrban ? [termX + termW - 4, termX + termW - 58, termX + termW - 112] : [termX + termW - 4, termX + termW - 64];
-  jOffsets.forEach((jx, idx) => {
-    const jw = idx === 0 ? 44 : 34;
-    const jy = idx === 0 ? groundY - 32 : groundY - 26;
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillRect(jx, jy, jw, 9);
-    ctx.fillStyle = lit ? '#fef08a' : '#38bdf8';
-    ctx.fillRect(jx + 6, jy + 2, jw - 14, 4);
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(jx + jw - 8, jy + 9, 4, groundY - (jy + 9));
-  });
-
-  // Biome-specific ground support vehicle (Snowblower in Snow, Shuttle/Bowser elsewhere)
-  const vehX = termX + termW + 8;
-  ctx.fillStyle = isSnow ? '#f97316' : '#f8fafc';
-  ctx.fillRect(vehX, groundY - 12, 26, 9);
-  ctx.fillStyle = isSnow ? '#facc15' : '#0284c7';
-  ctx.fillRect(vehX + 16, groundY - 12, 10, 5);
-  ctx.fillStyle = '#0f172a';
-  ctx.beginPath();
-  ctx.arc(vehX + 6, groundY - 2, 3, 0, Math.PI * 2);
-  ctx.arc(vehX + 21, groundY - 2, 3, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Coastal Lighthouse or Alpine Radar Dome beside tower
-  if (isCoast) {
-    const lhX = anchorX + 154;
-    ctx.fillStyle = '#f8fafc';
-    ctx.beginPath();
-    ctx.moveTo(lhX - 7, groundY); ctx.lineTo(lhX - 4, groundY - 58); ctx.lineTo(lhX + 4, groundY - 58); ctx.lineTo(lhX + 7, groundY); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#ef4444';
-    ctx.fillRect(lhX - 5.5, groundY - 38, 11, 12);
-    ctx.fillStyle = '#fde047';
-    ctx.fillRect(lhX - 4, groundY - 64, 8, 6);
-  } else if (isSnow) {
-    const rdX = anchorX + 154;
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(rdX - 10, groundY - 16, 20, 16);
-    ctx.fillStyle = '#f8fafc';
-    ctx.beginPath(); ctx.arc(rdX, groundY - 22, 13, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 1.5; ctx.stroke();
-  }
-
-  // 4. Sculpted Air Traffic Control Tower (right of terminal)
-  const twX = anchorX + 94;
-  // Podium base
+  // 4. Sculpted Air Traffic Control Tower (Height scales cleanly with Tier!)
+  const twX = isIntl ? anchorX + 148 : isLocal ? anchorX + 36 : anchorX + 92;
+  const twH = isIntl ? 168 : isLocal ? 88 : 134;
   ctx.fillStyle = '#94a3b8';
-  ctx.fillRect(twX - 18, groundY - 18, 46, 18);
-  // Tapered concrete shaft + vertical ribs
+  ctx.fillRect(twX - 16, groundY - 16, 40, 16);
   ctx.fillStyle = '#e2e8f0';
   ctx.beginPath();
-  ctx.moveTo(twX - 12, groundY - 18);
-  ctx.lineTo(twX - 7, groundY - 142);
-  ctx.lineTo(twX + 17, groundY - 142);
-  ctx.lineTo(twX + 22, groundY - 18);
+  ctx.moveTo(twX - 10, groundY - 16);
+  ctx.lineTo(twX - 6, groundY - twH);
+  ctx.lineTo(twX + 14, groundY - twH);
+  ctx.lineTo(twX + 18, groundY - 16);
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.moveTo(twX + 5, groundY - 18); ctx.lineTo(twX + 5, groundY - 142); ctx.stroke();
-
-  // Intermediate equipment balcony
-  ctx.fillStyle = '#475569';
-  ctx.fillRect(twX - 14, groundY - 96, 38, 6);
-
-  // Observation gallery & cantilevered deck
   ctx.fillStyle = '#334155';
-  ctx.fillRect(twX - 20, groundY - 146, 50, 7);
-  // Angled multi-pane glass control cab
+  ctx.fillRect(twX - 18, groundY - twH - 5, 44, 6);
   ctx.fillStyle = lit ? '#7dd3fc' : '#0ea5e9';
   ctx.beginPath();
-  ctx.moveTo(twX - 18, groundY - 146);
-  ctx.lineTo(twX - 26, groundY - 168);
-  ctx.lineTo(twX + 36, groundY - 168);
-  ctx.lineTo(twX + 28, groundY - 146);
+  ctx.moveTo(twX - 16, groundY - twH - 5);
+  ctx.lineTo(twX - 23, groundY - twH - 24);
+  ctx.lineTo(twX + 31, groundY - twH - 24);
+  ctx.lineTo(twX + 24, groundY - twH - 5);
   ctx.closePath();
   ctx.fill();
-  // Cab mullions & interior radar glow
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 1.3;
-  for (let cx = twX - 10; cx <= twX + 20; cx += 10) {
-    ctx.beginPath(); ctx.moveTo(cx, groundY - 168); ctx.lineTo(cx, groundY - 146); ctx.stroke();
-  }
-  if (lit) {
-    ctx.fillStyle = 'rgba(74, 222, 128, 0.75)';
-    ctx.fillRect(twX - 8, groundY - 157, 8, 5);
-    ctx.fillRect(twX + 6, groundY - 157, 8, 5);
-  }
-
-  // Cab roof, dual antennas, rotating primary radar & blinking red beacon
   ctx.fillStyle = '#1e293b';
-  ctx.fillRect(twX - 28, groundY - 174, 66, 6.5);
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(twX + 5, groundY - 174);
-  ctx.lineTo(twX + 5, groundY - 190);
-  ctx.moveTo(twX - 14, groundY - 174);
-  ctx.lineTo(twX - 14, groundY - 186);
-  ctx.stroke();
+  ctx.fillRect(twX - 25, groundY - twH - 30, 58, 6);
+
+  // Rotating Radar + Beacon
+  ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(twX + 4, groundY - twH - 30); ctx.lineTo(twX + 4, groundY - twH - 44); ctx.stroke();
   const spinW = Math.max(3.5, Math.abs(Math.cos(performance.now() * 0.004)) * 20);
-  ctx.fillStyle = '#f59e0b';
-  ctx.fillRect(twX + 5 - spinW / 2, groundY - 193, spinW, 4.5);
-  // Red obstruction beacon
+  ctx.fillStyle = accent;
+  ctx.fillRect(twX + 4 - spinW / 2, groundY - twH - 47, spinW, 4);
   if (Math.floor(performance.now() / 650) % 2 === 0) {
     ctx.fillStyle = '#ef4444';
-    ctx.beginPath();
-    ctx.arc(twX - 14, groundY - 187, 3, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(twX - 12, groundY - twH - 36, 3, 0, Math.PI * 2); ctx.fill();
   }
 
-  // 5. Tall Apron Floodlight Masts (glowing in dusk / night)
-  [hangarX - 18, twX + 54].forEach(lx => {
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 2.4;
-    ctx.beginPath(); ctx.moveTo(lx, groundY); ctx.lineTo(lx, groundY - 76); ctx.stroke();
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(lx - 6, groundY - 78, 12, 4);
-    if (lit) {
-      const cone = ctx.createRadialGradient(lx, groundY - 74, 2, lx, groundY - 22, 58);
-      cone.addColorStop(0, 'rgba(254, 249, 195, 0.55)');
-      cone.addColorStop(1, 'rgba(254, 249, 195, 0)');
-      ctx.fillStyle = cone;
-      ctx.beginPath();
-      ctx.moveTo(lx - 4, groundY - 74);
-      ctx.lineTo(lx - 42, groundY);
-      ctx.lineTo(lx + 42, groundY);
-      ctx.lineTo(lx + 4, groundY - 74);
-      ctx.closePath();
-      ctx.fill();
-    }
-  });
+  // 5. Unique Bespoke City Landmark beside Airport!
+  drawAirportLandmark(ctx, isIntl ? anchorX + 32 : anchorX - 6, groundY, cityObj, lit);
 
   ctx.restore();
 }
@@ -1107,12 +1211,16 @@ function drawWeatherEffects(ctx, w, h, sim, biome, hasSnow, hasRain) {
 function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoilers = 0, thrust = 0, lightsOn = false, phase = 'flight', theme = 'coast' }) {
   const isFalcon = model.id === 'falcon8';
   const isProp = model.id === 'seagull24';
+  const isB737 = model.id === 'b737';
+  const isA320 = model.id === 'a320';
+  const isPegasus = model.id === 'pegasus320';
   const isConcorde = model.id === 'concorde';
   const isDc10 = model.id === 'dc10';
   const isB747 = model.id === 'b747';
   const isA350 = model.id === 'a350';
   const isDouble = model.decks === 2;
-  const fuseH = isDouble ? 17 : isFalcon || isConcorde ? 9.5 : 12.5;
+  const isWide = isPegasus || isDc10 || isA350;
+  const fuseH = isDouble ? 17 : isFalcon || isConcorde ? 9.5 : isWide ? 14 : 12.5;
 
   const liveryPalette = {
     seagull24: ['#0f766e', '#14b8a6'],
@@ -1354,7 +1462,7 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
     }
   }
 
-  // Main Wing (Ogival Delta for Concorde vs Swept Wing)
+  // Main Wing (Unique silhouette per model: Concorde Ogival Delta, Seagull High-Wing, B737 Split Scimitar, A320 Sharklet, A350 Scimitar, etc.)
   const wingGrad = ctx.createLinearGradient(-25, 2, 16, 16);
   wingGrad.addColorStop(0, '#cbd5e1');
   wingGrad.addColorStop(1, '#64748b');
@@ -1367,6 +1475,21 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
     ctx.lineTo(-56, 13.5);
     ctx.closePath();
     ctx.fill();
+  } else if (isProp) {
+    // High shoulder-mounted commuter wing + diagonal support strut
+    ctx.beginPath();
+    ctx.moveTo(-18, -fuseH - 1);
+    ctx.lineTo(22, -fuseH - 1);
+    ctx.lineTo(14, -fuseH + 5);
+    ctx.lineTo(-22, -fuseH + 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(4, -fuseH + 5);
+    ctx.lineTo(-3, fuseH - 2);
+    ctx.stroke();
   } else {
     ctx.beginPath();
     ctx.moveTo(-18, 4);
@@ -1375,15 +1498,43 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
     ctx.lineTo(-28, 13.5);
     ctx.closePath();
     ctx.fill();
+
+    // Distinct Wingtip / Winglet Signature!
+    if (isB737) {
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-27, 13); ctx.lineTo(-33, 5);
+      ctx.moveTo(-27, 13); ctx.lineTo(-31, 19);
+      ctx.stroke();
+    } else if (isA320) {
+      ctx.strokeStyle = '#4f46e5';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-27, 13); ctx.lineTo(-33, 2);
+      ctx.stroke();
+    } else if (isA350) {
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-27, 13); ctx.quadraticCurveTo(-34, 9, -32, 2);
+      ctx.stroke();
+    } else if (isPegasus) {
+      ctx.strokeStyle = '#6d28d9';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-27, 13); ctx.lineTo(-35, 9);
+      ctx.stroke();
+    }
   }
 
   if (flapsOn) {
     ctx.fillStyle = '#22c55e';
     ctx.beginPath();
-    ctx.moveTo(isConcorde ? -50 : -27, 13);
-    ctx.lineTo(-7, 13);
-    ctx.lineTo(-14, 19);
-    ctx.lineTo(isConcorde ? -54 : -33, 17);
+    ctx.moveTo(isConcorde ? -50 : -27, isProp ? -fuseH + 5 : 13);
+    ctx.lineTo(-7, isProp ? -fuseH + 5 : 13);
+    ctx.lineTo(-14, isProp ? -fuseH + 10 : 19);
+    ctx.lineTo(isConcorde ? -54 : -33, isProp ? -fuseH + 9 : 17);
     ctx.closePath();
     ctx.fill();
   }
@@ -1391,7 +1542,7 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
   if (spoilers > 5) {
     ctx.fillStyle = '#38bdf8';
     ctx.save();
-    ctx.translate(-10, 4);
+    ctx.translate(-10, isProp ? -fuseH : 4);
     ctx.rotate((-spoilers / 100) * 0.85);
     ctx.fillRect(-16, -3.5, 17, 3);
     ctx.restore();
@@ -1409,7 +1560,6 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
     ctx.fillStyle = '#475569';
     ctx.fillRect(-38, -fuseH - 3, 3, 6);
   } else if (isConcorde) {
-    // Under-wing twin-pack Olympus turbojets + Blue-Orange Afterburner!
     ctx.fillStyle = '#475569';
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 1.2;
@@ -1428,6 +1578,23 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
       ctx.ellipse(-44, 15.8, 9, 2.2, 0, 0, Math.PI * 2);
       ctx.fill();
     }
+  } else if (isProp) {
+    // High-wing turboprop pod & twin-blade propeller blur disc
+    ctx.fillStyle = '#e2e8f0';
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(-4, -fuseH - 3, 24, 9, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#0f766e';
+    ctx.fillRect(18, -fuseH - 2, 3, 7);
+    ctx.strokeStyle = 'rgba(203, 213, 225, 0.85)';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(22, -fuseH - 12);
+    ctx.lineTo(22, -fuseH + 14);
+    ctx.stroke();
   } else {
     const drawPod = (px, py, scalePod = 1) => {
       ctx.fillStyle = '#64748b';
@@ -1438,37 +1605,31 @@ function drawAircraftGeometry(ctx, model, { gearAnim = 1, flapsOn = false, spoil
       ctx.fillStyle = engGrad;
       ctx.strokeStyle = '#334155';
       ctx.lineWidth = 1.1;
+      const wPod = (isA320 ? 29 : 26) * scalePod;
+      const hPod = (isA320 ? 12 : isB737 ? 9.5 : 10.5) * scalePod;
       ctx.beginPath();
-      ctx.roundRect(px - 6, py, 26 * scalePod, 10.5 * scalePod, 4.5);
+      ctx.roundRect(px - 6, py, wPod, hPod, isB737 ? 2.2 : 4.8);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(px + 20 * scalePod - 8, py + 0.6, 2.8, 9.2 * scalePod);
+      ctx.fillStyle = isA320 ? '#4f46e5' : '#e2e8f0';
+      ctx.fillRect(px + wPod - 9, py + 0.6, 2.8, hPod - 1.2);
       ctx.fillStyle = '#334155';
       ctx.beginPath();
       ctx.moveTo(px - 6, py + 2);
-      ctx.lineTo(px - 11, py + 5.2 * scalePod);
-      ctx.lineTo(px - 6, py + 8.5 * scalePod);
+      ctx.lineTo(px - 11, py + hPod * 0.5);
+      ctx.lineTo(px - 6, py + hPod - 2);
       ctx.closePath();
       ctx.fill();
       if (thrust > 65 && phase === 'flight') {
         ctx.fillStyle = 'rgba(251, 146, 60, 0.32)';
         ctx.beginPath();
-        ctx.ellipse(px - 17, py + 5.2 * scalePod, 8, 2.8, 0, 0, Math.PI * 2);
+        ctx.ellipse(px - 17, py + hPod * 0.5, 8, 2.8, 0, 0, Math.PI * 2);
         ctx.fill();
       }
     };
-    drawPod(-2, 10, 1);
+    drawPod(-2, 10, isA350 ? 1.12 : 1);
     if (isB747 || isDouble) {
       drawPod(-18, 9, 0.85);
-    }
-    if (isProp) {
-      ctx.strokeStyle = 'rgba(203, 213, 225, 0.78)';
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(22, 3);
-      ctx.lineTo(22, 27);
-      ctx.stroke();
     }
   }
 
@@ -1628,13 +1789,15 @@ function renderRadar(sim, canvas) {
   ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
 
   const signedRem = getSignedRemainingKm(sim);
-  if (!sim.hasTakenOff && sim.traveledKm < 10) {
+  const depEndKm = (sim.origin?.runwayKm || 10) - 0.8;
+  const arrSpanKm = (sim.dest?.runwayKm || 10) - 1.0;
+  if (!sim.hasTakenOff && sim.traveledKm < depEndKm + 1) {
     ctx.fillStyle = 'rgba(239, 68, 68, 0.72)';
-    const barW = Math.max(20, (9.2 - sim.traveledKm) * 14);
+    const barW = Math.max(20, (depEndKm - sim.traveledKm) * 14);
     ctx.fillRect(18, h - 16, Math.min(w - 30, barW), 14);
   } else if (signedRem > -2 && signedRem < 28) {
     ctx.fillStyle = 'rgba(239, 68, 68, 0.78)';
-    const barLeft = Math.max(8, 24 + ((signedRem - 9.0) / 30) * (w - 36));
+    const barLeft = Math.max(8, 24 + ((signedRem - arrSpanKm) / 30) * (w - 36));
     const barRight = Math.min(w - 8, 24 + ((signedRem + 1.0) / 30) * (w - 36));
     if (barRight > barLeft) {
       ctx.fillRect(barLeft, h - 16, Math.max(16, barRight - barLeft), 14);
@@ -1664,7 +1827,7 @@ function renderRadar(sim, canvas) {
   ctx.font = '10px sans-serif';
   const dirTag = sim.headingReversed ? ' (反向)' : '';
   const radarLabel = !sim.hasTakenOff
-    ? `跑道 ${Math.max(0, 9.2 - sim.traveledKm).toFixed(1)} 公里`
+    ? `跑道 ${Math.max(0, depEndKm - sim.traveledKm).toFixed(1)} 公里`
     : signedRem < 0
     ? `已飞越 +${Math.abs(signedRem).toFixed(1)} 公里${dirTag}`
     : `距终点 ${Math.round(signedRem)} 公里${dirTag}`;

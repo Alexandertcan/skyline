@@ -1,6 +1,6 @@
 // 2D Flight Simulation Physics, Events, Weather, and Settlement Logic
 
-import { sound } from './audio.js?v=20261201c';
+import { sound } from './audio.js?v=20261201d';
 
 const TOD_CYCLE = ['dawn', 'day', 'dusk', 'night'];
 
@@ -300,11 +300,13 @@ export function getRouteEnvironment(sim) {
   const localT = smoothStep((progress - sA.pct) / span);
   let groundElevFt = sA.elevFt + (sB.elevFt - sA.elevFt) * localT;
 
-  // Lock level airport plateau for the 10 km departure & arrival runways
+  // Lock level airport plateau matching each airport's real runway length
+  const depRw = sim.origin.runwayKm || 10;
+  const arrRw = sim.dest.runwayKm || 10;
   const signedRem = getSignedRemainingKm(sim);
-  if (sim.traveledKm <= 10.5) {
+  if (sim.traveledKm <= depRw + 0.5) {
     groundElevFt = sim.origin.elevationFt || 0;
-  } else if (signedRem <= 10.5 && signedRem >= -4) {
+  } else if (signedRem <= arrRw + 0.5 && signedRem >= -4) {
     groundElevFt = sim.dest.elevationFt || 0;
   }
 
@@ -943,10 +945,11 @@ function handleGroundContact(sim, remKm, groundElevFt = 0) {
   sim.aglFt = 0;
   if (sim.vspeed < 0) sim.vspeed = 0;
 
-  // Before takeoff: still on departure runway
+  // Before takeoff: still on departure runway (scaled by actual runway length)
+  const depRunwayLimit = (sim.origin.runwayKm || 10) - 0.3;
   if (!sim.hasTakenOff) {
     sim.vspeed = 0;
-    if (sim.traveledKm > 9.5) {
+    if (sim.traveledKm > depRunwayLimit) {
       triggerCrash(sim, '起飞滑跑冲出跑道');
     }
     return;
@@ -975,8 +978,10 @@ function handleGroundContact(sim, remKm, groundElevFt = 0) {
     }
 
     const destDist = sim.totalDistKm - sim.traveledKm;
-    const atDest = destDist >= -4 && destDist <= 14;
-    const atOrigin = sim.traveledKm >= -4 && sim.traveledKm <= 14;
+    const arrWindow = (sim.dest.runwayKm || 10) + 2;
+    const depWindow = (sim.origin.runwayKm || 10) + 2;
+    const atDest = destDist >= -3 && destDist <= arrWindow;
+    const atOrigin = sim.traveledKm >= -3 && sim.traveledKm <= depWindow;
     sim.landedAtOrigin = !atDest && atOrigin;
     sim.fieldLanding = !atDest && !atOrigin;
 
