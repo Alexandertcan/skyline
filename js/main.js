@@ -8,9 +8,9 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261201b';
-import { sound } from './audio.js?v=20261201b';
-import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261201b';
+} from './data.js?v=20261201c';
+import { sound } from './audio.js?v=20261201c';
+import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261201c';
 import {
   computeFlightSettlement,
   computeGlideSlopeDots,
@@ -21,11 +21,12 @@ import {
   showRadio,
   startEngines,
   stepFlight
-} from './physics.js?v=20261201b';
-import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261201b';
+} from './physics.js?v=20261201c';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261201c';
 import {
   closeModal,
   openBankModal,
+  openBoardingPassCeremony,
   openBuyAircraftModal,
   openCrewModal,
   openDestinationMapModal,
@@ -37,7 +38,7 @@ import {
   openWelfareModal,
   renderOpsCenter,
   showModal
-} from './ui.js?v=20261201b';
+} from './ui.js?v=20261201c';
 
 let state = loadState();
 let currentScreen = 'ops';
@@ -445,7 +446,7 @@ function renderPrepUI() {
   if (p.totalFuelPct < p.reqFuelPct) {
     launchBtn.textContent = '燃油不足';
   } else {
-    launchBtn.textContent = '✈ 起飞';
+    launchBtn.textContent = '🎫 出票检票并起飞';
   }
 }
 
@@ -961,9 +962,14 @@ function initEventHandlers() {
     renderPrepUI();
   };
   document.getElementById('btn-prep-launch').onclick = () => {
+    if (!activePrep || activePrep.totalFuelPct < activePrep.reqFuelPct) return;
+    if (state.cash < activePrep.fuelCost) {
+      alert('资金不足以加注燃油！');
+      return;
+    }
     sound.playClick();
     settlementShown = false;
-    launchFlight();
+    openBoardingPassCeremony(activePrep, sound, () => launchFlight());
   };
 
   // Flight Controls

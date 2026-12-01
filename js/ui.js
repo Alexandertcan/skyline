@@ -9,8 +9,8 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261201b';
-import { GOALS, formatMoney } from './state.js?v=20261201b';
+} from './data.js?v=20261201c';
+import { GOALS, formatMoney } from './state.js?v=20261201c';
 
 export function renderOpsCenter(state, callbacks) {
   const hub = getCityById(state.hubCityId);
@@ -1012,4 +1012,165 @@ export function openSoundModal(sound, onChanged, onClose) {
   }
 
   render();
+}
+
+function makeAirportCode(city) {
+  const map = {
+    sun_city: 'SUN', palm_bay: 'PLM', turtle_isle: 'TRT', coral_port: 'CRL', pearl_atoll: 'PRL',
+    lighthouse_cape: 'LHC', emerald_lagoon: 'EML', breeze_isle: 'BRZ', far_harbor: 'FHB', volcano_cove: 'VLC',
+    sand_city: 'SND', oasis_springs: 'OAS', red_canyon: 'RCN', wind_city: 'WND', metro_hub: 'MET',
+    timber_ridge: 'TMB', river_ford: 'RVF', mirage_flats: 'MRG', steel_valley: 'STV',
+    glacier_peak: 'GLC', snow_ridge: 'SNW', frost_basin: 'FRB', aurora_reach: 'AUR', tundra_port: 'TND'
+  };
+  return map[city.id] || city.id.slice(0, 3).toUpperCase();
+}
+
+function buildBarcodeSVG(width = 210, height = 30) {
+  const bars = [3, 1, 2, 4, 1, 2, 1, 3, 2, 1, 4, 2, 1, 2, 3, 1, 1, 3, 2, 4, 1, 2, 3, 1, 2, 1, 3, 2];
+  let x = 2;
+  const rects = [];
+  bars.forEach((w, idx) => {
+    if (idx % 2 === 0) {
+      rects.push(`<rect x="${x}" y="2" width="${w * 2.2}" height="${height - 4}" fill="#0f172a"/>`);
+    }
+    x += w * 2.4 + 1.5;
+  });
+  return `<svg viewBox="0 0 ${Math.max(120, Math.ceil(x + 2))} ${height}" width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${rects.join('')}</svg>`;
+}
+
+export function openBoardingPassCeremony(prep, sound, onComplete) {
+  const origCode = makeAirportCode(prep.origin);
+  const destCode = makeAirportCode(prep.dest);
+  const flNum = `SL-${100 + ((prep.distanceKm + prep.passengers * 7) % 890)}`;
+  const gateNum = `G-${1 + ((prep.origin.name.charCodeAt(0) + prep.dest.name.charCodeAt(0)) % 18)}`;
+  const seatCls = prep.model.id === 'concorde' ? 'MACH 2.0 FIRST' : prep.model.id === 'falcon8' ? 'PRIVATE JET' : prep.ticketPrice > prep.baseTicketPrice ? 'BUSINESS' : 'ECONOMY';
+
+  const c = showModal(`
+    <div class="bp-ceremony-wrap">
+      <div class="bp-printer-hood">
+        <div class="bp-printer-top">
+          <div class="bp-status-pill">
+            <span class="bp-led" id="bp-led"></span>
+            <span id="bp-status-text">🖨 正在热敏出票中... (${flNum})</span>
+          </div>
+          <span style="font-size:12px;font-weight:800;color:#94a3b8;">SKYLINE GATE TERMINAL · AUTO CHECK-IN</span>
+        </div>
+        <div class="bp-printer-slot"></div>
+      </div>
+
+      <div class="bp-ticket-stage">
+        <div class="bp-ticket" id="bp-ticket">
+          <div class="bp-main">
+            <div class="bp-laser-beam"></div>
+            <div class="bp-stamp" id="bp-stamp">✅ CHECKED · 已检票放行</div>
+            <div class="bp-head-bar">
+              <span>✈ 天际航空 SKYLINE AIRWAYS · 登机牌 BOARDING PASS</span>
+              <span>${seatCls} · ${flNum}</span>
+            </div>
+            <div class="bp-body-pad">
+              <div class="bp-route-hero">
+                <div>
+                  <div class="bp-port-code">${origCode}</div>
+                  <div class="bp-port-city">${prep.origin.name} (${prep.origin.elevationFt || 0} ft)</div>
+                </div>
+                <div class="bp-route-arrow">
+                  <span>${prep.distanceKm} km · ${(prep.distanceKm / (prep.model.id === 'concorde' ? 320 : 160)).toFixed(1)} min</span>
+                  <div class="bp-dashed-track"></div>
+                  <span>✈ ${prep.model.name} ${prep.plane.tail}</span>
+                </div>
+                <div style="text-align:right;">
+                  <div class="bp-port-code">${destCode}</div>
+                  <div class="bp-port-city">${prep.dest.name} (${prep.dest.elevationFt || 0} ft)</div>
+                </div>
+              </div>
+
+              <div class="bp-meta-grid">
+                <div class="bp-kv"><span>旅客人数 PAX</span><strong>${prep.passengers} / ${prep.model.seats} 人</strong></div>
+                <div class="bp-kv"><span>机票单价 FARE</span><strong>$${prep.ticketPrice.toLocaleString()}</strong></div>
+                <div class="bp-kv"><span>装载燃油 FUEL</span><strong>${prep.totalFuelPct}% (需 ${prep.reqFuelPct}%)</strong></div>
+                <div class="bp-kv"><span>登机口 GATE</span><strong>${gateNum}</strong></div>
+                <div class="bp-kv"><span>餐食服务 MEAL</span><strong>${prep.mealEnabled ? '热食供应' : '无餐食'}</strong></div>
+                <div class="bp-kv"><span>特技属性 PERK</span><strong>${(prep.model.skillName || '标准航班').replace(/^[^\w\u4e00-\u9fa5]+\s*/, '')}</strong></div>
+              </div>
+
+              <div class="bp-barcode-row">
+                ${buildBarcodeSVG(230, 32)}
+                <div class="bp-hologram">★ SKYLINE SECURITY VERIFIED</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="bp-stub">
+            <div class="bp-head-bar stub">
+              <span>登机存根 · STUB</span>
+            </div>
+            <div class="bp-stub-body">
+              <div class="bp-kv"><span>航班 FLIGHT</span><strong>${flNum}</strong></div>
+              <div class="bp-kv"><span>航段 ROUTE</span><strong>${origCode} → ${destCode}</strong></div>
+              <div class="bp-kv"><span>油量 / 票价</span><strong>${prep.totalFuelPct}% · $${prep.ticketPrice}</strong></div>
+              <div class="bp-kv"><span>登机口 GATE</span><strong>${gateNum} · PRIORITY</strong></div>
+              <div style="margin-top:4px;">${buildBarcodeSVG(148, 22)}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bp-skip-row">
+        <span style="font-size:12px;font-weight:700;color:#94a3b8;">机票核验完毕后将自动前往廊桥登机</span>
+        <button class="btn-action btn-blue-pill" id="btn-skip-ticket" type="button" style="padding:8px 18px;border-radius:10px;border:none;color:#fff;font-weight:800;cursor:pointer;background:#2563eb;">
+          直接登机起飞 ⏭
+        </button>
+      </div>
+    </div>
+  `);
+
+  const ticketEl = c.querySelector('#bp-ticket');
+  const ledEl = c.querySelector('#bp-led');
+  const statusEl = c.querySelector('#bp-status-text');
+  let finished = false;
+  const timers = [];
+
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    timers.forEach(t => clearTimeout(t));
+    closeModal();
+    onComplete();
+  };
+
+  c.querySelector('#btn-skip-ticket').onclick = () => {
+    sound.playClick();
+    finish();
+  };
+
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      ticketEl.classList.add('ejected');
+      sound.playClick();
+    });
+  });
+
+  timers.push(setTimeout(() => {
+    if (finished) return;
+    ledEl.className = 'bp-led scan';
+    statusEl.textContent = '📡 登机口激光核验条形码中...';
+    ticketEl.classList.add('scanning');
+  }, 700));
+
+  timers.push(setTimeout(() => {
+    if (finished) return;
+    ticketEl.classList.remove('scanning');
+    ticketEl.classList.add('verified');
+    ledEl.className = 'bp-led done';
+    statusEl.textContent = '✅ 检票通过! 正在撕下副券存根并放行...';
+    sound.playChime();
+  }, 1500));
+
+  timers.push(setTimeout(() => {
+    if (finished) return;
+    ticketEl.classList.add('torn');
+    sound.playClick();
+  }, 1820));
+
+  timers.push(setTimeout(finish, 2500));
 }
