@@ -9,8 +9,8 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261201a';
-import { GOALS, formatMoney } from './state.js?v=20261201a';
+} from './data.js?v=20261201b';
+import { GOALS, formatMoney } from './state.js?v=20261201b';
 
 export function renderOpsCenter(state, callbacks) {
   const hub = getCityById(state.hubCityId);

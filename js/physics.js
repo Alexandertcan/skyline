@@ -1,6 +1,6 @@
 // 2D Flight Simulation Physics, Events, Weather, and Settlement Logic
 
-import { sound } from './audio.js?v=20261201a';
+import { sound } from './audio.js?v=20261201b';
 
 const TOD_CYCLE = ['dawn', 'day', 'dusk', 'night'];
 
@@ -30,21 +30,10 @@ function buildRouteProfile(origin, dest, distKm, flightConfig, randomWeather) {
       ? '雪山'
       : midBiomePool[(hash + 2) % midBiomePool.length];
 
-  const ridgeElev1 = midBiome1 === '海洋' ? 0 : Math.round((originElev + destElev) * 0.45 + 320);
-  const ridgeElev2 =
-    midBiome2 === '海洋'
-      ? 0
-      : midBiome2 === '雪山'
-      ? Math.max(1550, Math.round(Math.max(originElev, destElev) + 260))
-      : midBiome2 === '峡谷'
-      ? Math.max(780, Math.round((originElev + destElev) * 0.55 + 220))
-      : Math.round((originElev + destElev) * 0.5 + 240);
-
   const terrainSegments = [
     { pct: 0.0, biome: origin.biome, elevFt: originElev },
-    { pct: 0.28, biome: midBiome1, elevFt: ridgeElev1 },
-    { pct: 0.58, biome: midBiome2, elevFt: ridgeElev2 },
-    { pct: 0.82, biome: dest.biome, elevFt: Math.round((ridgeElev2 + destElev) * 0.42 + destElev * 0.58) },
+    { pct: 0.25, biome: origin.biome, elevFt: originElev },
+    { pct: 0.75, biome: dest.biome, elevFt: destElev },
     { pct: 1.0, biome: dest.biome, elevFt: destElev }
   ];
 
@@ -316,7 +305,7 @@ export function getRouteEnvironment(sim) {
   if (sim.traveledKm <= 10.5) {
     groundElevFt = sim.origin.elevationFt || 0;
   } else if (signedRem <= 10.5 && signedRem >= -4) {
-    groundElevFt = (sim.headingReversed ? sim.origin.elevationFt : sim.dest.elevationFt) || 0;
+    groundElevFt = sim.dest.elevationFt || 0;
   }
 
   // Localized weather intensity along flight progress

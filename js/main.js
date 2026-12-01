@@ -8,9 +8,9 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261201a';
-import { sound } from './audio.js?v=20261201a';
-import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261201a';
+} from './data.js?v=20261201b';
+import { sound } from './audio.js?v=20261201b';
+import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261201b';
 import {
   computeFlightSettlement,
   computeGlideSlopeDots,
@@ -21,8 +21,8 @@ import {
   showRadio,
   startEngines,
   stepFlight
-} from './physics.js?v=20261201a';
-import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261201a';
+} from './physics.js?v=20261201b';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261201b';
 import {
   closeModal,
   openBankModal,
@@ -37,7 +37,7 @@ import {
   openWelfareModal,
   renderOpsCenter,
   showModal
-} from './ui.js?v=20261201a';
+} from './ui.js?v=20261201b';
 
 let state = loadState();
 let currentScreen = 'ops';

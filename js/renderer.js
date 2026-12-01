@@ -1,6 +1,6 @@
 // High-DPI Canvas Renderers: Dynamic Sky/Terrain/Weather Progression, Biome-Specific Airports, Detailed Aircraft & HiDPI HUD
 
-import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261201a';
+import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261201b';
 
 function ensureHiDPI(canvas, logicalW, logicalH) {
   const dpr = Math.max(2, window.devicePixelRatio || 1);
@@ -105,13 +105,14 @@ function tintNight(hexOrRgb, shade) {
 
 function resolveDynamicVisuals(sim, activeCity, env) {
   const setting = sim.themeSetting || 'auto';
+  const staticBiome = sim.origin?.biome || '海岸';
 
   if (setting !== 'auto') {
     const fixedBiomeMap = {
-      dawn: activeCity.biome,
+      dawn: staticBiome,
       coast: '海岸',
-      sunset: activeCity.biome,
-      night: activeCity.biome,
+      sunset: staticBiome,
+      night: staticBiome,
       snow: '雪山',
       desert: '沙漠'
     };
@@ -133,7 +134,7 @@ function resolveDynamicVisuals(sim, activeCity, env) {
     };
   }
 
-  // Dynamic Auto Mode: blends both time-of-day (dawn->day->dusk->night) AND en-route terrain biomes!
+  // Dynamic Auto Mode: smooth time-of-day colors while keeping distant terrain scenery rock-solid (no mid-flight shape pop-ins)
   const skyA = SKY_PRESETS[env.todA] || SKY_PRESETS.day;
   const skyB = SKY_PRESETS[env.todB] || skyA;
   const st = env.todBlend || 0;
@@ -145,22 +146,19 @@ function resolveDynamicVisuals(sim, activeCity, env) {
   const nightWeight = lerpNum(skyA.nightWeight, skyB.nightWeight, st);
   const sunY = lerpNum(skyA.sunY, skyB.sunY, st);
 
-  const bA = BIOME_PALETTES[env.biomeA] || BIOME_PALETTES['海岸'];
-  const bB = BIOME_PALETTES[env.biomeB] || bA;
-  const bt = env.biomeBlend || 0;
-  const dominantBiome = bt >= 0.5 ? env.biomeB : env.biomeA;
+  const b = BIOME_PALETTES[staticBiome] || BIOME_PALETTES['海岸'];
 
   return {
     themeKey: nightWeight > 0.65 ? 'night' : env.currentTimeOfDay,
-    dominantBiome,
+    dominantBiome: staticBiome,
     skyTop,
     skyBot,
     sunY,
     nightWeight,
     lit: nightWeight > 0.24,
-    farHill: tintNight(lerpHex(bA.farHill, bB.farHill, bt).match(/\d+/g).map(Number), shade),
-    nearHill: tintNight(lerpHex(bA.nearHill, bB.nearHill, bt).match(/\d+/g).map(Number), shade),
-    ground: tintNight(lerpHex(bA.ground, bB.ground, bt).match(/\d+/g).map(Number), shade),
+    farHill: tintNight(b.farHill, shade),
+    nearHill: tintNight(b.nearHill, shade),
+    ground: tintNight(b.ground, shade),
     cloudTop: `rgba(${cTop[0]},${cTop[1]},${cTop[2]},0.93)`,
     cloudBot: `rgba(${cBot[0]},${cBot[1]},${cBot[2]},0.88)`
   };
@@ -187,10 +185,8 @@ function renderWorldCanvas(sim, canvas) {
 
   const env = getRouteEnvironment(sim);
   const remKm = getRemainingKm(sim);
-  const activeCity =
-    remKm < sim.totalDistKm * 0.5
-      ? sim.headingReversed ? sim.origin : sim.dest
-      : sim.headingReversed ? sim.dest : sim.origin;
+  // Fixed world anchor: never swap activeCity/background when plane reverses direction!
+  const activeCity = remKm < sim.totalDistKm * 0.5 ? sim.dest : sim.origin;
   const pal = resolveDynamicVisuals(sim, activeCity, env);
   const theme = pal.themeKey;
   const alt = Math.max(0, sim.altitude - env.groundElevFt);
@@ -238,14 +234,13 @@ function renderWorldCanvas(sim, canvas) {
     ctx.fill();
   }
 
-  // Stars at high altitude, dawn, dusk, or night
+  // Stars at high altitude, dawn, dusk, or night (stationary in sky — never jump on U-turn or speed changes)
   if (altNorm > 0.26 || pal.nightWeight > 0.18) {
     const starAlpha = Math.min(0.92, Math.max(pal.nightWeight, (altNorm - 0.26) * 1.2));
+    ctx.fillStyle = `rgba(255,255,255,${starAlpha * 0.88})`;
     for (let i = 0; i < 75; i++) {
-      const twinkle = 0.65 + 0.35 * Math.sin(performance.now() * 0.003 + i);
-      ctx.fillStyle = `rgba(255,255,255,${starAlpha * twinkle})`;
-      const sx = ((i * 173 + sim.xWorldPx * 0.015) % w + w) % w;
-      const sy = (i * 97) % (h * 0.7);
+      const sx = (i * 173 + 37) % w;
+      const sy = (i * 97 + 19) % (h * 0.7);
       const r = i % 4 === 0 ? 1.8 : 1.0;
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
@@ -369,78 +364,78 @@ function drawBoardingTruck(ctx, x, groundY) {
 }
 
 function drawCloudLayers(ctx, w, h, sim, groundScreenY, pal) {
-  // High-altitude horizon cloud sea
-  if (sim.altitude >= 2400) {
-    const puffY = h * 0.72 + Math.min(140, (sim.altitude - 3200) * 0.03);
-    const offset = (sim.xWorldPx * 0.22) % 180;
+  // High-altitude horizon cloud sea with smooth alpha fade (no abrupt pop-in at 2400 ft)
+  const seaAlpha = Math.max(0, Math.min(1, (sim.altitude - 2200) / 1100));
+  if (seaAlpha > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = seaAlpha;
+    const puffY = h * 0.72 + Math.min(140, Math.max(0, sim.altitude - 3200) * 0.03);
     ctx.fillStyle = sim.inStorm ? 'rgba(51, 65, 85, 0.9)' : pal.cloudBot;
-    for (let x = -180; x < w + 200; x += 120) {
-      const px = x - offset;
+    for (let x = -60; x < w + 180; x += 120) {
       ctx.beginPath();
-      ctx.arc(px, puffY + 42, 82, 0, Math.PI * 2);
-      ctx.arc(px + 60, puffY + 26, 68, 0, Math.PI * 2);
+      ctx.arc(x, puffY + 42, 82, 0, Math.PI * 2);
+      ctx.arc(x + 60, puffY + 26, 68, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.fillStyle = sim.inStorm ? 'rgba(65, 80, 102, 0.92)' : pal.cloudTop;
-    for (let x = -180; x < w + 200; x += 120) {
-      const px = x - offset;
+    for (let x = -60; x < w + 180; x += 120) {
       ctx.beginPath();
-      ctx.arc(px, puffY + 34, 72, 0, Math.PI * 2);
-      ctx.arc(px + 58, puffY + 20, 58, 0, Math.PI * 2);
+      ctx.arc(x, puffY + 34, 72, 0, Math.PI * 2);
+      ctx.arc(x + 58, puffY + 20, 58, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.fillRect(0, puffY + 38, w, h - puffY);
+    ctx.restore();
   }
 
-  // Mid-air volumetric clouds
+  // Mid-air volumetric clouds fixed calmly in the sky backdrop (zero jump on U-turn or simSpeed)
+  const cloudLayouts = [0.06, 0.21, 0.37, 0.54, 0.69, 0.85, 0.96, 0.14];
   for (let i = 0; i < 8; i++) {
-    const cx = ((i * 270 - sim.xWorldPx * (0.26 + (i % 3) * 0.09)) % (w + 340) + w + 340) % (w + 340) - 170;
-    const cy = h * 0.20 + ((i * 89) % (h * 0.44)) + (sim.altitude - 3000) * 0.045;
-    if (cy > -90 && cy < h + 90) {
-      // Cloud underside shadow
-      ctx.fillStyle = sim.inStorm ? 'rgba(40, 52, 70, 0.86)' : pal.cloudBot;
-      ctx.beginPath();
-      ctx.ellipse(cx + 34, cy + 12, 46, 16, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // Cloud puffs
-      ctx.fillStyle = sim.inStorm ? 'rgba(68, 82, 104, 0.9)' : pal.cloudTop;
-      ctx.beginPath();
-      ctx.arc(cx + 8, cy, 24, 0, Math.PI * 2);
-      ctx.arc(cx + 34, cy - 10, 31, 0, Math.PI * 2);
-      ctx.arc(cx + 62, cy + 2, 22, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    const cx = w * cloudLayouts[i] - 34;
+    const cy = h * (0.18 + ((i * 19) % 36) / 100);
+    // Cloud underside shadow
+    ctx.fillStyle = sim.inStorm ? 'rgba(40, 52, 70, 0.86)' : pal.cloudBot;
+    ctx.beginPath();
+    ctx.ellipse(cx + 34, cy + 12, 46, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Cloud puffs
+    ctx.fillStyle = sim.inStorm ? 'rgba(68, 82, 104, 0.9)' : pal.cloudTop;
+    ctx.beginPath();
+    ctx.arc(cx + 8, cy, 24, 0, Math.PI * 2);
+    ctx.arc(cx + 34, cy - 10, 31, 0, Math.PI * 2);
+    ctx.arc(cx + 62, cy + 2, 22, 0, Math.PI * 2);
+    ctx.fill();
   }
 }
 
 function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, pal, env) {
   const biome = pal.dominantBiome || city.biome;
   const theme = pal.themeKey;
-  const scrollFar = (sim.xWorldPx * 0.14) % 560;
-  const scrollMed = (sim.xWorldPx * 0.34) % 440;
+  // Stationary panoramic backdrop: mountains, hills, skyline & horizon stay fixed in place (zero wrapping/stutter)
+  const scrollFar = 0;
+  const scrollMed = 0;
 
   if (biome === '海洋') {
-    // Open ocean waves when flying across sea straits
+    // Open ocean backdrop
     ctx.fillStyle = pal.farHill;
     ctx.fillRect(0, groundY - 6, w, 12);
     ctx.fillStyle = pal.ground;
     ctx.fillRect(0, groundY - 2, w, h - groundY + 4);
     ctx.strokeStyle = 'rgba(224, 242, 254, 0.45)';
     ctx.lineWidth = 2;
-    const waveScroll = (sim.xWorldPx * 0.65) % 90;
     for (let y = groundY + 6; y < groundY + 48; y += 14) {
-      for (let x = -90; x < w + 90; x += 90) {
+      for (let x = 0; x < w + 90; x += 90) {
         ctx.beginPath();
-        ctx.moveTo(x - waveScroll, y);
-        ctx.quadraticCurveTo(x - waveScroll + 22, y - 4, x - waveScroll + 45, y);
+        ctx.moveTo(x, y);
+        ctx.quadraticCurveTo(x + 22, y - 4, x + 45, y);
         ctx.stroke();
       }
     }
   } else {
-    // Layer 1: Distant mountains, red sandstone canyons, or rolling hills
+    // Layer 1: Stationary distant mountains, canyon mesas, or rolling hills
     ctx.fillStyle = pal.farHill;
     if (biome === '雪山' || theme === 'snow') {
-      for (let x = -560; x <= w + 560; x += 180) {
+      for (let x = -90; x <= w + 180; x += 180) {
         const px = x - scrollFar;
         ctx.beginPath();
         ctx.moveTo(px, groundY);
@@ -461,8 +456,7 @@ function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, pal, env) {
         ctx.fillStyle = pal.farHill;
       }
     } else if (biome === '峡谷') {
-      // Stepped flat-topped sandstone canyon mesas
-      for (let x = -560; x <= w + 560; x += 240) {
+      for (let x = -120; x <= w + 240; x += 240) {
         const mx = x - scrollFar;
         ctx.beginPath();
         ctx.moveTo(mx + 10, groundY);
@@ -480,7 +474,7 @@ function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, pal, env) {
     } else {
       ctx.beginPath();
       ctx.moveTo(0, groundY);
-      for (let x = -560; x <= w + 560; x += 280) {
+      for (let x = 0; x <= w + 280; x += 280) {
         ctx.quadraticCurveTo(x - scrollFar + 140, groundY - 150, x - scrollFar + 280, groundY);
       }
       ctx.lineTo(w, groundY + 40);
@@ -488,12 +482,11 @@ function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, pal, env) {
       ctx.fill();
     }
 
-    // Distant urban skyscrapers (always in 都市, or dusk/night cities)
+    // Distant urban skyscrapers (fixed positions & heights)
     if (biome === '都市' || pal.lit) {
-      const cityScroll = (sim.xWorldPx * 0.22) % 480;
-      for (let x = -480; x < w + 480; x += 48) {
-        const bx = x - cityScroll;
-        const bh = (biome === '都市' ? 58 : 36) + ((Math.abs(x) * 37) % 72);
+      let col = 0;
+      for (let bx = 0; bx < w + 48; bx += 48, col++) {
+        const bh = (biome === '都市' ? 58 : 36) + ((col * 37) % 72);
         ctx.fillStyle = pal.nightWeight > 0.5 ? '#132238' : biome === '都市' ? '#334155' : '#3d2c4a';
         ctx.fillRect(bx, groundY - bh, 36, bh);
         if (pal.lit || biome === '都市') {
@@ -507,21 +500,20 @@ function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, pal, env) {
       }
     }
 
-    // Layer 2: Closer rolling hills / sand dunes
+    // Layer 2: Fixed foreground hills / dunes
     ctx.fillStyle = pal.nearHill;
     ctx.beginPath();
     ctx.moveTo(0, groundY);
-    for (let x = -440; x <= w + 440; x += 220) {
+    for (let x = 0; x <= w + 220; x += 220) {
       ctx.quadraticCurveTo(x - scrollMed + 110, groundY - 92, x - scrollMed + 220, groundY);
     }
     ctx.lineTo(w, groundY + 40);
     ctx.lineTo(0, groundY + 40);
     ctx.fill();
 
-    // Biome-specific trees
-    const treeScroll = (sim.xWorldPx * 0.68) % 260;
-    for (let x = -260; x < w + 260; x += 260) {
-      const tx = x - treeScroll + 80;
+    // Fixed horizon trees
+    for (let x = 0; x < w + 260; x += 260) {
+      const tx = x + 80;
       if (biome === '海岸' || biome === '岛屿' || (biome === '沙漠' && x % 520 === 0)) {
         drawPalmTree(ctx, tx, groundY);
       } else if (biome === '雪山' || biome === '森林') {
@@ -529,21 +521,9 @@ function drawTerrainAndRunway(ctx, w, h, groundY, sim, city, pal, env) {
       }
     }
 
-    // Natural open ground baseline (so runway does NOT extend infinitely across the world!)
+    // Natural fixed open ground baseline (so runway remains finite without background stuttering)
     ctx.fillStyle = pal.ground;
     ctx.fillRect(0, groundY - 2, w, h - groundY + 4);
-
-    // Subtle natural terrain texture bands scrolling with ground speed
-    const texScroll = (sim.xWorldPx * 1.0) % 140;
-    ctx.fillStyle = biome === '雪山'
-      ? 'rgba(203, 213, 225, 0.45)'
-      : biome === '沙漠' || biome === '峡谷'
-      ? 'rgba(180, 120, 56, 0.24)'
-      : 'rgba(60, 110, 62, 0.16)';
-    for (let x = -140; x < w + 140; x += 140) {
-      ctx.fillRect(x - texScroll, groundY + 6, 56, 4);
-      ctx.fillRect(x - texScroll + 75, groundY + 22, 34, 3);
-    }
   }
 
   // Fixed 1D World Airports: origin sits at [-0.8 .. 9.2 km], dest sits at [totalDistKm - 9.0 .. totalDistKm + 1.0 km]
