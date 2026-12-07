@@ -8,9 +8,9 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261207a';
-import { sound } from './audio.js?v=20261207a';
-import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261207a';
+} from './data.js?v=20261207b';
+import { sound } from './audio.js?v=20261207b';
+import { GOALS, formatMoney, inferLoanTier, loadState, resetState, saveState } from './state.js?v=20261207b';
 import {
   computeFlightSettlement,
   computeGlideSlopeDots,
@@ -21,8 +21,8 @@ import {
   showRadio,
   startEngines,
   stepFlight
-} from './physics.js?v=20261207a';
-import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261207a';
+} from './physics.js?v=20261207b';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261207b';
 import {
   closeModal,
   openBankModal,
@@ -39,7 +39,7 @@ import {
   openWelfareModal,
   renderOpsCenter,
   showModal
-} from './ui.js?v=20261207a';
+} from './ui.js?v=20261207b';
 
 let state = loadState();
 let currentScreen = 'ops';
@@ -89,9 +89,13 @@ export function processBankLoanFlightTick(preferKeepUid = null) {
   for (const loan of state.loans) {
     loan.flightsElapsed = (loan.flightsElapsed || 0) + 1;
     const principal = loan.principal ?? loan.amount ?? 0;
+    const tier = inferLoanTier(principal);
+    const grace = loan.graceFlights ?? tier.graceFlights;
+    const forceLimit = loan.forceSellFlights ?? tier.forceSellFlights;
+    const loanName = loan.label || tier.label;
 
-    // Stage 1: Over 5 flights unpaid -> +20% overdue fee + seize 1 aircraft
-    if (loan.flightsElapsed > 5 && (loan.overdueStage || 0) < 1) {
+    // Stage 1: Over graceFlights (5 / 10 / 20) unpaid -> +20% overdue fee + seize 1 aircraft
+    if (loan.flightsElapsed > grace && (loan.overdueStage || 0) < 1) {
       loan.overdueStage = 1;
       const fee = Math.round(principal * 0.20);
       loan.overdueFee = (loan.overdueFee || 0) + fee;
@@ -101,18 +105,18 @@ export function processBankLoanFlightTick(preferKeepUid = null) {
       if (seized) {
         const sm = AIRCRAFT_MODELS[seized.modelId];
         removePlaneFromFleet(seized.uid);
-        const msg = `逾期超 5 趟：贷款加收 +20% 逾期费 ${formatMoney(fee)}（现欠 ${formatMoney(loan.amount)}），并扣押 1 架飞机（${sm.name} ${seized.tail}）！`;
+        const msg = `${loanName} 逾期超 ${grace} 趟：加收 +20% 逾期费 ${formatMoney(fee)}（现欠 ${formatMoney(loan.amount)}），并扣押 1 架飞机（${sm.name} ${seized.tail}）！`;
         notices.push(msg);
         state.bankHistory.push(msg);
       } else {
-        const msg = `逾期超 5 趟：贷款加收 +20% 逾期费 ${formatMoney(fee)}（现欠 ${formatMoney(loan.amount)}）；仅剩 1 架维持最低运营暂免扣押。`;
+        const msg = `${loanName} 逾期超 ${grace} 趟：加收 +20% 逾期费 ${formatMoney(fee)}（现欠 ${formatMoney(loan.amount)}）；仅剩 1 架维持最低运营暂免扣押。`;
         notices.push(msg);
         state.bankHistory.push(msg);
       }
     }
 
-    // Stage 2: Over 15 flights (incl. auto-route) unpaid -> sell aircraft at catalog sale price (model.price)
-    if (loan.flightsElapsed > 15 && (loan.overdueStage || 0) < 2) {
+    // Stage 2: Over forceSellFlights (15 / 20 / 30 incl. auto-route) unpaid -> sell aircraft at catalog sale price (model.price)
+    if (loan.flightsElapsed > forceLimit && (loan.overdueStage || 0) < 2) {
       loan.overdueStage = 2;
       while (loan.amount > 0 && state.fleet.length > 1) {
         const target = pickBankCollateralPlane(preferKeepUid, true);
@@ -125,7 +129,7 @@ export function processBankLoanFlightTick(preferKeepUid = null) {
         if (excess > 0) state.cash += excess;
         const wasAuto = Boolean(target.autoRoute);
         removePlaneFromFleet(target.uid);
-        const msg = `逾期超 15 趟：按售价 ${formatMoney(salePrice)} 强制卖出${wasAuto ? '自动飞行中飞机 ' : ''}${tm.name} ${target.tail}，抵扣欠款 ${formatMoney(paid)}${excess > 0 ? `，余款 ${formatMoney(excess)} 已退回公司资金` : ''}！`;
+        const msg = `${loanName} 逾期超 ${forceLimit} 趟：按售价 ${formatMoney(salePrice)} 强制卖出${wasAuto ? '自动飞行中飞机 ' : ''}${tm.name} ${target.tail}，抵扣欠款 ${formatMoney(paid)}${excess > 0 ? `，余款 ${formatMoney(excess)} 已退回公司资金` : ''}！`;
         notices.push(msg);
         state.bankHistory.push(msg);
       }
@@ -133,7 +137,7 @@ export function processBankLoanFlightTick(preferKeepUid = null) {
         const cashDeduct = Math.min(state.cash, loan.amount);
         state.cash -= cashDeduct;
         loan.amount -= cashDeduct;
-        const msg = `逾期超 15 趟：从公司账户划扣 ${formatMoney(cashDeduct)} 偿还剩余贷款。`;
+        const msg = `${loanName} 逾期超 ${forceLimit} 趟：从公司账户划扣 ${formatMoney(cashDeduct)} 偿还剩余贷款。`;
         notices.push(msg);
         state.bankHistory.push(msg);
       }
@@ -989,13 +993,17 @@ function initEventHandlers() {
       } else if (act === 'bank') {
         openBankModal(
           state,
-          (amt) => {
+          (amt, meta = {}) => {
+            const tier = inferLoanTier(amt);
             state.cash += amt;
             state.loans.push({
               id: `loan_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+              label: meta.label || tier.label,
               principal: amt,
               overdueFee: 0,
               amount: amt,
+              graceFlights: meta.graceFlights ?? tier.graceFlights,
+              forceSellFlights: meta.forceSellFlights ?? tier.forceSellFlights,
               flightsElapsed: 0,
               overdueStage: 0
             });

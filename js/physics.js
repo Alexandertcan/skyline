@@ -1,6 +1,6 @@
 // 2D Flight Simulation Physics, Events, Weather, and Settlement Logic
 
-import { sound } from './audio.js?v=20261207a';
+import { sound } from './audio.js?v=20261207b';
 
 const TOD_CYCLE = ['dawn', 'day', 'dusk', 'night'];
 

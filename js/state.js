@@ -135,6 +135,19 @@ export const GOALS = [
   { targetRep: 100, title: '声望达到 100', reward: 50000 }
 ];
 
+export const LOAN_TIERS = {
+  50000: { label: '短期周转贷', graceFlights: 5, forceSellFlights: 15 },
+  250000: { label: '机队扩充贷', graceFlights: 10, forceSellFlights: 20 },
+  600000: { label: '旗舰宽体贷', graceFlights: 20, forceSellFlights: 30 }
+};
+
+export function inferLoanTier(principal) {
+  if (LOAN_TIERS[principal]) return LOAN_TIERS[principal];
+  if (principal >= 500000) return LOAN_TIERS[600000];
+  if (principal >= 200000) return LOAN_TIERS[250000];
+  return LOAN_TIERS[50000];
+}
+
 export function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -148,15 +161,22 @@ export function loadState() {
       ? parsed.loans
           .map((l, idx) => {
             const principal = Math.max(0, Math.round(l.principal ?? l.amount ?? 0));
+            const tier = inferLoanTier(principal);
+            const graceFlights = l.graceFlights ?? tier.graceFlights;
+            const forceSellFlights = l.forceSellFlights ?? tier.forceSellFlights;
             const overdueFee = Math.max(0, Math.round(l.overdueFee ?? 0));
             const amount = Math.max(0, Math.round(l.amount ?? principal + overdueFee));
+            const elapsed = Math.max(0, Math.round(l.flightsElapsed ?? 0));
             return {
               id: l.id || `loan_${idx}_${Date.now()}`,
+              label: l.label || tier.label,
               principal,
               overdueFee,
               amount,
-              flightsElapsed: Math.max(0, Math.round(l.flightsElapsed ?? 0)),
-              overdueStage: l.overdueStage ?? (l.flightsElapsed > 15 ? 2 : l.flightsElapsed > 5 ? 1 : 0)
+              graceFlights,
+              forceSellFlights,
+              flightsElapsed: elapsed,
+              overdueStage: l.overdueStage ?? (elapsed > forceSellFlights ? 2 : elapsed > graceFlights ? 1 : 0)
             };
           })
           .filter(l => l.amount > 0)
