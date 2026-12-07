@@ -1,6 +1,6 @@
 // High-DPI Canvas Renderers: Dynamic Sky/Terrain/Weather Progression, Biome-Specific Airports, Detailed Aircraft & HiDPI HUD
 
-import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261201d';
+import { getRemainingKm, getRouteEnvironment, getSignedRemainingKm } from './physics.js?v=20261207a';
 
 function ensureHiDPI(canvas, logicalW, logicalH) {
   const dpr = Math.max(2, window.devicePixelRatio || 1);

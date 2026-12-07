@@ -544,6 +544,7 @@ html, body {
 }
 
 .nav-btn {
+  position: relative;
   flex: 1;
   height: 46px;
   border: none;
@@ -1856,6 +1857,70 @@ html, body {
   width: 100%;
   max-width: 720px;
 }
+
+/* Bank Loan Tracking & Enforcement UI */
+.bank-nav-badge {
+  position: absolute;
+  top: -6px;
+  right: 6px;
+  background: #f59e0b;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 900;
+  padding: 2px 6px;
+  border-radius: 999px;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+}
+.bank-nav-badge.overdue {
+  background: #dc2626;
+  animation: pulse 0.85s infinite alternate;
+}
+.bank-rule-banner {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  margin-bottom: 14px;
+}
+.bank-loan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.bank-loan-item {
+  background: #fff;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bank-loan-item.stage-1 {
+  border-color: #f97316;
+  background: #fff7ed;
+}
+.bank-loan-item.stage-2 {
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+.loan-pill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.loan-pill.ok { background: #dcfce7; color: #166534; }
+.loan-pill.warn { background: #ffedd5; color: #9a3412; }
+.loan-pill.crit { background: #fee2e2; color: #b91c1c; }
 
 @keyframes pulse {
   from { transform: scale(1); }

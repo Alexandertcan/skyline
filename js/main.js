@@ -8,9 +8,9 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261201d';
-import { sound } from './audio.js?v=20261201d';
-import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261201d';
+} from './data.js?v=20261207a';
+import { sound } from './audio.js?v=20261207a';
+import { GOALS, formatMoney, loadState, resetState, saveState } from './state.js?v=20261207a';
 import {
   computeFlightSettlement,
   computeGlideSlopeDots,
@@ -21,11 +21,12 @@ import {
   showRadio,
   startEngines,
   stepFlight
-} from './physics.js?v=20261201d';
-import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261201d';
+} from './physics.js?v=20261207a';
+import { renderFlightFrame, renderWorkshopCanvas } from './renderer.js?v=20261207a';
 import {
   closeModal,
   openBankModal,
+  openBankNoticeModal,
   openBoardingPassCeremony,
   openBuyAircraftModal,
   openCrewModal,
@@ -38,7 +39,7 @@ import {
   openWelfareModal,
   renderOpsCenter,
   showModal
-} from './ui.js?v=20261201d';
+} from './ui.js?v=20261207a';
 
 let state = loadState();
 let currentScreen = 'ops';
@@ -57,6 +58,109 @@ function switchScreen(name) {
 
 function getPlane(uid) {
   return state.fleet.find(p => p.uid === uid);
+}
+
+function pickBankCollateralPlane(preferKeepUid = null, preferAutoRoute = false) {
+  if (state.fleet.length <= 1) return null;
+  let candidates = state.fleet.filter(p => p.uid !== preferKeepUid);
+  if (candidates.length === 0) candidates = [...state.fleet];
+  if (preferAutoRoute) {
+    const autoPlanes = candidates.filter(p => Boolean(p.autoRoute));
+    if (autoPlanes.length > 0) candidates = autoPlanes;
+  }
+  const unselected = candidates.filter(p => p.uid !== state.selectedPlaneUid);
+  const pool = unselected.length > 0 ? unselected : candidates;
+  return pool[0];
+}
+
+function removePlaneFromFleet(uid) {
+  state.fleet = state.fleet.filter(p => p.uid !== uid);
+  if (!state.fleet.some(p => p.uid === state.selectedPlaneUid) && state.fleet.length > 0) {
+    state.selectedPlaneUid = state.fleet[0].uid;
+  }
+}
+
+export function processBankLoanFlightTick(preferKeepUid = null) {
+  if (!state.loans || state.loans.length === 0) return [];
+  const notices = [];
+  if (!Array.isArray(state.bankHistory)) state.bankHistory = [];
+  if (!Array.isArray(state.pendingBankNotices)) state.pendingBankNotices = [];
+
+  for (const loan of state.loans) {
+    loan.flightsElapsed = (loan.flightsElapsed || 0) + 1;
+    const principal = loan.principal ?? loan.amount ?? 0;
+
+    // Stage 1: Over 5 flights unpaid -> +20% overdue fee + seize 1 aircraft
+    if (loan.flightsElapsed > 5 && (loan.overdueStage || 0) < 1) {
+      loan.overdueStage = 1;
+      const fee = Math.round(principal * 0.20);
+      loan.overdueFee = (loan.overdueFee || 0) + fee;
+      loan.amount = principal + loan.overdueFee;
+
+      const seized = pickBankCollateralPlane(preferKeepUid, false);
+      if (seized) {
+        const sm = AIRCRAFT_MODELS[seized.modelId];
+        removePlaneFromFleet(seized.uid);
+        const msg = `逾期超 5 趟：贷款加收 +20% 逾期费 ${formatMoney(fee)}（现欠 ${formatMoney(loan.amount)}），并扣押 1 架飞机（${sm.name} ${seized.tail}）！`;
+        notices.push(msg);
+        state.bankHistory.push(msg);
+      } else {
+        const msg = `逾期超 5 趟：贷款加收 +20% 逾期费 ${formatMoney(fee)}（现欠 ${formatMoney(loan.amount)}）；仅剩 1 架维持最低运营暂免扣押。`;
+        notices.push(msg);
+        state.bankHistory.push(msg);
+      }
+    }
+
+    // Stage 2: Over 15 flights (incl. auto-route) unpaid -> sell aircraft at catalog sale price (model.price)
+    if (loan.flightsElapsed > 15 && (loan.overdueStage || 0) < 2) {
+      loan.overdueStage = 2;
+      while (loan.amount > 0 && state.fleet.length > 1) {
+        const target = pickBankCollateralPlane(preferKeepUid, true);
+        if (!target) break;
+        const tm = AIRCRAFT_MODELS[target.modelId];
+        const salePrice = tm.price;
+        const paid = Math.min(loan.amount, salePrice);
+        loan.amount -= paid;
+        const excess = salePrice - paid;
+        if (excess > 0) state.cash += excess;
+        const wasAuto = Boolean(target.autoRoute);
+        removePlaneFromFleet(target.uid);
+        const msg = `逾期超 15 趟：按售价 ${formatMoney(salePrice)} 强制卖出${wasAuto ? '自动飞行中飞机 ' : ''}${tm.name} ${target.tail}，抵扣欠款 ${formatMoney(paid)}${excess > 0 ? `，余款 ${formatMoney(excess)} 已退回公司资金` : ''}！`;
+        notices.push(msg);
+        state.bankHistory.push(msg);
+      }
+      if (loan.amount > 0 && state.fleet.length === 1 && state.cash > 0) {
+        const cashDeduct = Math.min(state.cash, loan.amount);
+        state.cash -= cashDeduct;
+        loan.amount -= cashDeduct;
+        const msg = `逾期超 15 趟：从公司账户划扣 ${formatMoney(cashDeduct)} 偿还剩余贷款。`;
+        notices.push(msg);
+        state.bankHistory.push(msg);
+      }
+    }
+  }
+
+  state.loans = state.loans.filter(l => l.amount > 0);
+  state.bankHistory = state.bankHistory.slice(-15);
+  if (notices.length > 0) {
+    state.pendingBankNotices.push(...notices);
+    sound.playWarning();
+  }
+  saveState(state);
+  if (currentScreen === 'ops') {
+    refreshOps();
+  }
+  return notices;
+}
+
+function flushBankNoticesIfSafe() {
+  if (currentScreen !== 'ops') return;
+  if (!state.pendingBankNotices || state.pendingBankNotices.length === 0) return;
+  const overlay = document.getElementById('modal-overlay');
+  if (overlay && !overlay.classList.contains('hidden')) return;
+  const toShow = state.pendingBankNotices.splice(0, state.pendingBankNotices.length);
+  saveState(state);
+  openBankNoticeModal(toShow, () => refreshOps());
 }
 
 // =======================
@@ -714,6 +818,7 @@ function handleFlightEnd(sim) {
     }
   }
 
+  processBankLoanFlightTick(plane ? plane.uid : null);
   saveState(state);
 
   openSettlementModal(
@@ -725,6 +830,7 @@ function handleFlightEnd(sim) {
       sound.stopAllLoops();
       switchScreen('ops');
       refreshOps();
+      flushBankNoticesIfSafe();
     },
     () => {
       state.cash += settlement.salvageValue;
@@ -885,7 +991,14 @@ function initEventHandlers() {
           state,
           (amt) => {
             state.cash += amt;
-            state.loans.push({ amount: amt });
+            state.loans.push({
+              id: `loan_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+              principal: amt,
+              overdueFee: 0,
+              amount: amt,
+              flightsElapsed: 0,
+              overdueStage: 0
+            });
             sound.playSuccess();
             saveState(state);
             refreshOps();
@@ -895,6 +1008,17 @@ function initEventHandlers() {
             if (state.cash < debt || debt <= 0) return;
             state.cash -= debt;
             state.loans = [];
+            sound.playSuccess();
+            saveState(state);
+            refreshOps();
+          },
+          (loanId) => {
+            const idx = state.loans.findIndex(l => l.id === loanId);
+            if (idx < 0) return;
+            const loan = state.loans[idx];
+            if (state.cash < loan.amount) return;
+            state.cash -= loan.amount;
+            state.loans.splice(idx, 1);
             sound.playSuccess();
             saveState(state);
             refreshOps();
@@ -1175,10 +1299,10 @@ function tick(now) {
     const dt = Math.max(0, Math.min(0.1, (now - lastTick) / 1000));
     lastTick = now;
 
-    // Passive auto-route income tick
+    // Passive auto-route income tick (counts as flights for bank loan repayment schedule!)
     let autoEarned = false;
-    for (const plane of state.fleet) {
-      if (plane.autoRoute) {
+    for (const plane of [...state.fleet]) {
+      if (plane.autoRoute && state.fleet.includes(plane)) {
         plane.autoRoute.timer += dt;
         if (plane.autoRoute.timer >= 20) {
           plane.autoRoute.timer = 0;
@@ -1187,13 +1311,17 @@ function tick(now) {
           state.cash += profit;
           plane.flights += 1;
           plane.passengersCarried += Math.round(m.seats * 0.65);
+          processBankLoanFlightTick(plane.uid);
           autoEarned = true;
         }
       }
     }
     if (autoEarned) {
       saveState(state);
-      if (currentScreen === 'ops') refreshOps();
+      if (currentScreen === 'ops') {
+        refreshOps();
+        flushBankNoticesIfSafe();
+      }
     }
 
     if (currentScreen === 'workshop' && activeWorkshopPlaneUid) {
@@ -1224,4 +1352,5 @@ function tick(now) {
 
 initEventHandlers();
 refreshOps();
+flushBankNoticesIfSafe();
 requestAnimationFrame(tick);

@@ -10,6 +10,8 @@ export function createInitialState() {
     unlockedHubs: ['sun_city'],
     hiredCrew: [],
     loans: [],
+    bankHistory: [],
+    pendingBankNotices: [],
     bonusClaims: 0,
     goalIndex: 0,
     selectedPlaneUid: 'plane_180',
@@ -142,9 +144,29 @@ export function loadState() {
       return createInitialState();
     }
     const def = createInitialState();
+    const loans = Array.isArray(parsed.loans)
+      ? parsed.loans
+          .map((l, idx) => {
+            const principal = Math.max(0, Math.round(l.principal ?? l.amount ?? 0));
+            const overdueFee = Math.max(0, Math.round(l.overdueFee ?? 0));
+            const amount = Math.max(0, Math.round(l.amount ?? principal + overdueFee));
+            return {
+              id: l.id || `loan_${idx}_${Date.now()}`,
+              principal,
+              overdueFee,
+              amount,
+              flightsElapsed: Math.max(0, Math.round(l.flightsElapsed ?? 0)),
+              overdueStage: l.overdueStage ?? (l.flightsElapsed > 15 ? 2 : l.flightsElapsed > 5 ? 1 : 0)
+            };
+          })
+          .filter(l => l.amount > 0)
+      : [];
     return {
       ...def,
       ...parsed,
+      loans,
+      bankHistory: Array.isArray(parsed.bankHistory) ? parsed.bankHistory.slice(-15) : [],
+      pendingBankNotices: Array.isArray(parsed.pendingBankNotices) ? parsed.pendingBankNotices : [],
       settings: { ...def.settings, ...(parsed.settings || {}) }
     };
   } catch (_) {

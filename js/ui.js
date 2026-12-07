@@ -9,8 +9,8 @@ import {
   getCityById,
   getRouteDistanceKm,
   renderPlaneSVG
-} from './data.js?v=20261201d';
-import { GOALS, formatMoney } from './state.js?v=20261201d';
+} from './data.js?v=20261207a';
+import { GOALS, formatMoney } from './state.js?v=20261207a';
 
 export function renderOpsCenter(state, callbacks) {
   const hub = getCityById(state.hubCityId);
@@ -31,6 +31,19 @@ export function renderOpsCenter(state, callbacks) {
   const dot = document.getElementById('welfare-dot');
   const canClaimGoal = state.reputation >= goal.targetRep;
   dot.style.display = canClaimGoal || state.bonusClaims < 3 ? 'block' : 'none';
+
+  // Bank loan & overdue status badge
+  const bankBadge = document.getElementById('bank-nav-badge');
+  if (bankBadge) {
+    if (state.loans && state.loans.length > 0) {
+      const maxElapsed = Math.max(...state.loans.map(l => l.flightsElapsed || 0));
+      bankBadge.classList.remove('hidden');
+      bankBadge.classList.toggle('overdue', maxElapsed > 5);
+      bankBadge.textContent = maxElapsed > 5 ? `逾期 ${maxElapsed}趟!` : `${maxElapsed}/5趟`;
+    } else {
+      bankBadge.classList.add('hidden');
+    }
+  }
 
   // Hangar grid (6 per page)
   const perPage = 6;
@@ -708,51 +721,142 @@ export function openHubsModal(state, onSelectHub) {
   });
 }
 
-export function openBankModal(state, onTakeLoan, onRepayLoan) {
-  const totalDebt = state.loans.reduce((s, l) => s + l.amount, 0);
+export function openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne = null) {
+  const loans = state.loans || [];
+  const totalDebt = loans.reduce((s, l) => s + l.amount, 0);
+
+  const loanRowsHtml = loans.length
+    ? loans
+        .map((l, idx) => {
+          const el = l.flightsElapsed || 0;
+          const stageClass = el > 15 ? 'stage-2' : el > 5 ? 'stage-1' : '';
+          const statusBadge =
+            el > 15
+              ? `<span class="loan-pill crit">🔨 严重违约 (>15趟)</span>`
+              : el > 5
+              ? `<span class="loan-pill warn">⚠ 已逾期 (>5趟 · +20% 费用并扣机)</span>`
+              : `<span class="loan-pill ok">🟢 正常期内 (剩余 ${5 - el} 趟免费期)</span>`;
+          const canPayOne = state.cash >= l.amount;
+          return `
+            <div class="bank-loan-item ${stageClass}">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                  <strong style="font-size:14px;color:#0f172a;">贷款 #${idx + 1} · 需还 ${formatMoney(l.amount)}</strong>
+                  ${statusBadge}
+                </div>
+                <div style="font-size:12px;color:#475569;font-weight:700;">
+                  本金 ${formatMoney(l.principal || l.amount)}${l.overdueFee ? ` + 逾期费 <span style="color:#dc2626;">${formatMoney(l.overdueFee)}</span>` : ''} · 已执飞 <strong style="color:#0f172a;">${el} 趟</strong>（含自动飞行）
+                  ${el <= 5 ? `· 超过 5 趟将扣机并加收 20%` : el <= 15 ? `· 再飞 <strong>${16 - el}</strong> 趟将按售价卖机` : ''}
+                </div>
+              </div>
+              <button class="btn-action ${canPayOne ? 'btn-gold' : 'btn-gray'}" data-repay-id="${l.id}" ${canPayOne ? '' : 'disabled'} type="button" style="padding:7px 14px;font-size:12.5px;">
+                偿还本笔 ${formatMoney(l.amount)}
+              </button>
+            </div>
+          `;
+        })
+        .join('')
+    : `<div style="text-align:center;color:#64748b;font-weight:700;padding:10px 0;">★ 当前无未结清贷款，信用评级良好</div>`;
+
+  const historyHtml =
+    state.bankHistory && state.bankHistory.length > 0
+      ? `<div style="margin-top:14px;background:#f1f5f9;border-radius:10px;padding:10px 14px;border:1px solid #cbd5e1;">
+          <div style="font-size:12px;font-weight:900;color:#334155;margin-bottom:6px;">📜 银行风控与扣款记录</div>
+          <ul style="margin:0;padding-left:18px;font-size:11.5px;color:#475569;font-weight:700;line-height:1.5;">
+            ${state.bankHistory.slice(-4).reverse().map(msg => `<li>${msg}</li>`).join('')}
+          </ul>
+        </div>`
+      : '';
+
   const c = showModal(`
     <div class="modal-header teal">
       <span>💳 航空商业银行</span>
       <button class="btn-pill btn-slate-pill" id="btn-close-modal" type="button">关闭</button>
     </div>
     <div class="modal-body">
-      <div style="display:flex;justify-content:space-between;margin-bottom:16px;font-weight:800;">
+      <div style="display:flex;justify-content:space-between;margin-bottom:12px;font-weight:800;font-size:15px;">
         <span>公司资金：<strong class="text-green">${formatMoney(state.cash)}</strong></span>
         <span>当前总负债：<strong class="text-red">${formatMoney(totalDebt)}</strong></span>
       </div>
+      <div class="bank-rule-banner">
+        <strong>⚖ 银行信贷风控规则（手动与自动飞行均计入趟数）：</strong><br/>
+        ① 借款后 <strong>5 趟内</strong>按原额清偿；<strong>超过 5 趟</strong>未还，加收 <strong>+20% 逾期费用</strong> 并立即 <strong>扣押 1 架飞机</strong>；<br/>
+        ② <strong>超过 15 趟</strong>（含自动飞行）仍未结清，银行将强制把机队飞机<strong>按目录售价（原价）卖出</strong>抵债！
+      </div>
+      <div class="bank-loan-list">${loanRowsHtml}</div>
       <div class="catalog-grid">
         <div class="catalog-card">
           <h4>短期周转贷</h4>
-          <p class="catalog-meta">贷款 $50,000（用于燃油、维修或购置小型机）</p>
+          <p class="catalog-meta">贷款 $50,000（用于燃油、维修或支线补强，5 趟内免逾期）</p>
           <button class="btn-action btn-green" id="loan-50k" type="button">申请 +$50,000</button>
         </div>
         <div class="catalog-card">
           <h4>机队扩充贷</h4>
-          <p class="catalog-meta">贷款 $250,000（快速扩张大型宽体机队）</p>
+          <p class="catalog-meta">贷款 $250,000（用于购置中远程干线客机，5 趟内免逾期）</p>
           <button class="btn-action btn-green" id="loan-250k" type="button">申请 +$250,000</button>
         </div>
         <div class="catalog-card">
-          <h4>偿还贷款</h4>
-          <p class="catalog-meta">一次清偿全部未结清贷款，恢复良好信用。</p>
+          <h4>旗舰宽体贷</h4>
+          <p class="catalog-meta">贷款 $600,000（助推购买 747 / 协和等旗舰机，留意 5/15 趟风控线）</p>
+          <button class="btn-action btn-green" id="loan-600k" type="button">申请 +$600,000</button>
+        </div>
+        <div class="catalog-card">
+          <h4>一次全部清偿</h4>
+          <p class="catalog-meta">一次结清全部 ${loans.length} 笔未还贷款及逾期费，解除扣机风险。</p>
           <button class="btn-action ${totalDebt > 0 && state.cash >= totalDebt ? 'btn-gold' : 'btn-gray'}" id="loan-repay" ${totalDebt > 0 && state.cash >= totalDebt ? '' : 'disabled'} type="button">
-            偿还 ${formatMoney(totalDebt)}
+            清偿全部 ${formatMoney(totalDebt)}
           </button>
         </div>
       </div>
+      ${historyHtml}
     </div>
   `);
   c.querySelector('#btn-close-modal').onclick = closeModal;
   c.querySelector('#loan-50k').onclick = () => {
     onTakeLoan(50000);
-    openBankModal(state, onTakeLoan, onRepayLoan);
+    openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne);
   };
   c.querySelector('#loan-250k').onclick = () => {
     onTakeLoan(250000);
-    openBankModal(state, onTakeLoan, onRepayLoan);
+    openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne);
+  };
+  c.querySelector('#loan-600k').onclick = () => {
+    onTakeLoan(600000);
+    openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne);
   };
   c.querySelector('#loan-repay').onclick = () => {
     onRepayLoan();
-    openBankModal(state, onTakeLoan, onRepayLoan);
+    openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne);
+  };
+  c.querySelectorAll('[data-repay-id]').forEach(btn => {
+    btn.onclick = () => {
+      if (onRepayOne) onRepayOne(btn.dataset.repayId);
+      else onRepayLoan();
+      openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne);
+    };
+  });
+}
+
+export function openBankNoticeModal(notices, onClose) {
+  const c = showModal(`
+    <div class="modal-header red">
+      <span>🚨 银行信贷逾期处置通知</span>
+    </div>
+    <div class="modal-body">
+      <p style="font-size:14px;font-weight:800;color:#0f172a;margin-bottom:12px;">
+        由于贷款超出约定飞行趟数未结清，航空商业银行已执行资产处置：
+      </p>
+      <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:8px;font-size:13.5px;font-weight:700;color:#b91c1c;background:#fef2f2;padding:14px 16px 14px 30px;border-radius:12px;border:1px solid #fecaca;">
+        ${notices.map(n => `<li>${n}</li>`).join('')}
+      </ul>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-action btn-green" id="btn-bank-notice-ok" type="button">知悉并继续运营</button>
+    </div>
+  `);
+  c.querySelector('#btn-bank-notice-ok').onclick = () => {
+    closeModal();
+    if (onClose) onClose();
   };
 }
 

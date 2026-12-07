@@ -551,6 +551,7 @@ html, body {
 }
 
 .nav-btn {
+  position: relative;
   flex: 1;
   height: 46px;
   border: none;
@@ -1864,6 +1865,70 @@ html, body {
   max-width: 720px;
 }
 
+/* Bank Loan Tracking & Enforcement UI */
+.bank-nav-badge {
+  position: absolute;
+  top: -6px;
+  right: 6px;
+  background: #f59e0b;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 900;
+  padding: 2px 6px;
+  border-radius: 999px;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+}
+.bank-nav-badge.overdue {
+  background: #dc2626;
+  animation: pulse 0.85s infinite alternate;
+}
+.bank-rule-banner {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  margin-bottom: 14px;
+}
+.bank-loan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.bank-loan-item {
+  background: #fff;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bank-loan-item.stage-1 {
+  border-color: #f97316;
+  background: #fff7ed;
+}
+.bank-loan-item.stage-2 {
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+.loan-pill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.loan-pill.ok { background: #dcfce7; color: #166534; }
+.loan-pill.warn { background: #ffedd5; color: #9a3412; }
+.loan-pill.crit { background: #fee2e2; color: #b91c1c; }
+
 @keyframes pulse {
   from { transform: scale(1); }
   to { transform: scale(1.03); }
@@ -1960,6 +2025,7 @@ html, body {
         </button>
         <button class="nav-btn nav-bank" data-action="bank" type="button">
           <span class="nav-icon">💳</span><span>银行</span>
+          <span id="bank-nav-badge" class="bank-nav-badge hidden"></span>
         </button>
         <button class="nav-btn nav-repair" data-action="repair" type="button">
           <span class="nav-icon">🔧</span><span>维修</span>
@@ -3864,6 +3930,8 @@ function createInitialState() {
     unlockedHubs: ['sun_city'],
     hiredCrew: [],
     loans: [],
+    bankHistory: [],
+    pendingBankNotices: [],
     bonusClaims: 0,
     goalIndex: 0,
     selectedPlaneUid: 'plane_180',
@@ -3996,9 +4064,29 @@ function loadState() {
       return createInitialState();
     }
     const def = createInitialState();
+    const loans = Array.isArray(parsed.loans)
+      ? parsed.loans
+          .map((l, idx) => {
+            const principal = Math.max(0, Math.round(l.principal ?? l.amount ?? 0));
+            const overdueFee = Math.max(0, Math.round(l.overdueFee ?? 0));
+            const amount = Math.max(0, Math.round(l.amount ?? principal + overdueFee));
+            return {
+              id: l.id || `loan_${idx}_${Date.now()}`,
+              principal,
+              overdueFee,
+              amount,
+              flightsElapsed: Math.max(0, Math.round(l.flightsElapsed ?? 0)),
+              overdueStage: l.overdueStage ?? (l.flightsElapsed > 15 ? 2 : l.flightsElapsed > 5 ? 1 : 0)
+            };
+          })
+          .filter(l => l.amount > 0)
+      : [];
     return {
       ...def,
       ...parsed,
+      loans,
+      bankHistory: Array.isArray(parsed.bankHistory) ? parsed.bankHistory.slice(-15) : [],
+      pendingBankNotices: Array.isArray(parsed.pendingBankNotices) ? parsed.pendingBankNotices : [],
       settings: { ...def.settings, ...(parsed.settings || {}) }
     };
   } catch (_) {
@@ -7343,6 +7431,19 @@ function renderOpsCenter(state, callbacks) {
   const canClaimGoal = state.reputation >= goal.targetRep;
   dot.style.display = canClaimGoal || state.bonusClaims < 3 ? 'block' : 'none';
 
+  // Bank loan & overdue status badge
+  const bankBadge = document.getElementById('bank-nav-badge');
+  if (bankBadge) {
+    if (state.loans && state.loans.length > 0) {
+      const maxElapsed = Math.max(...state.loans.map(l => l.flightsElapsed || 0));
+      bankBadge.classList.remove('hidden');
+      bankBadge.classList.toggle('overdue', maxElapsed > 5);
+      bankBadge.textContent = maxElapsed > 5 ? `逾期 ${maxElapsed}趟!` : `${maxElapsed}/5趟`;
+    } else {
+      bankBadge.classList.add('hidden');
+    }
+  }
+
   // Hangar grid (6 per page)
   const perPage = 6;
   const totalPages = Math.max(1, Math.ceil(state.fleet.length / perPage));
@@ -8019,51 +8120,142 @@ function openHubsModal(state, onSelectHub) {
   });
 }
 
-function openBankModal(state, onTakeLoan, onRepayLoan) {
-  const totalDebt = state.loans.reduce((s, l) => s + l.amount, 0);
+function openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne = null) {
+  const loans = state.loans || [];
+  const totalDebt = loans.reduce((s, l) => s + l.amount, 0);
+
+  const loanRowsHtml = loans.length
+    ? loans
+        .map((l, idx) => {
+          const el = l.flightsElapsed || 0;
+          const stageClass = el > 15 ? 'stage-2' : el > 5 ? 'stage-1' : '';
+          const statusBadge =
+            el > 15
+              ? `<span class="loan-pill crit">🔨 严重违约 (>15趟)</span>`
+              : el > 5
+              ? `<span class="loan-pill warn">⚠ 已逾期 (>5趟 · +20% 费用并扣机)</span>`
+              : `<span class="loan-pill ok">🟢 正常期内 (剩余 ${5 - el} 趟免费期)</span>`;
+          const canPayOne = state.cash >= l.amount;
+          return `
+            <div class="bank-loan-item ${stageClass}">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                  <strong style="font-size:14px;color:#0f172a;">贷款 #${idx + 1} · 需还 ${formatMoney(l.amount)}</strong>
+                  ${statusBadge}
+                </div>
+                <div style="font-size:12px;color:#475569;font-weight:700;">
+                  本金 ${formatMoney(l.principal || l.amount)}${l.overdueFee ? ` + 逾期费 <span style="color:#dc2626;">${formatMoney(l.overdueFee)}</span>` : ''} · 已执飞 <strong style="color:#0f172a;">${el} 趟</strong>（含自动飞行）
+                  ${el <= 5 ? `· 超过 5 趟将扣机并加收 20%` : el <= 15 ? `· 再飞 <strong>${16 - el}</strong> 趟将按售价卖机` : ''}
+                </div>
+              </div>
+              <button class="btn-action ${canPayOne ? 'btn-gold' : 'btn-gray'}" data-repay-id="${l.id}" ${canPayOne ? '' : 'disabled'} type="button" style="padding:7px 14px;font-size:12.5px;">
+                偿还本笔 ${formatMoney(l.amount)}
+              </button>
+            </div>
+          `;
+        })
+        .join('')
+    : `<div style="text-align:center;color:#64748b;font-weight:700;padding:10px 0;">★ 当前无未结清贷款，信用评级良好</div>`;
+
+  const historyHtml =
+    state.bankHistory && state.bankHistory.length > 0
+      ? `<div style="margin-top:14px;background:#f1f5f9;border-radius:10px;padding:10px 14px;border:1px solid #cbd5e1;">
+          <div style="font-size:12px;font-weight:900;color:#334155;margin-bottom:6px;">📜 银行风控与扣款记录</div>
+          <ul style="margin:0;padding-left:18px;font-size:11.5px;color:#475569;font-weight:700;line-height:1.5;">
+            ${state.bankHistory.slice(-4).reverse().map(msg => `<li>${msg}</li>`).join('')}
+          </ul>
+        </div>`
+      : '';
+
   const c = showModal(`
     <div class="modal-header teal">
       <span>💳 航空商业银行</span>
       <button class="btn-pill btn-slate-pill" id="btn-close-modal" type="button">关闭</button>
     </div>
     <div class="modal-body">
-      <div style="display:flex;justify-content:space-between;margin-bottom:16px;font-weight:800;">
+      <div style="display:flex;justify-content:space-between;margin-bottom:12px;font-weight:800;font-size:15px;">
         <span>公司资金：<strong class="text-green">${formatMoney(state.cash)}</strong></span>
         <span>当前总负债：<strong class="text-red">${formatMoney(totalDebt)}</strong></span>
       </div>
+      <div class="bank-rule-banner">
+        <strong>⚖ 银行信贷风控规则（手动与自动飞行均计入趟数）：</strong><br/>
+        ① 借款后 <strong>5 趟内</strong>按原额清偿；<strong>超过 5 趟</strong>未还，加收 <strong>+20% 逾期费用</strong> 并立即 <strong>扣押 1 架飞机</strong>；<br/>
+        ② <strong>超过 15 趟</strong>（含自动飞行）仍未结清，银行将强制把机队飞机<strong>按目录售价（原价）卖出</strong>抵债！
+      </div>
+      <div class="bank-loan-list">${loanRowsHtml}</div>
       <div class="catalog-grid">
         <div class="catalog-card">
           <h4>短期周转贷</h4>
-          <p class="catalog-meta">贷款 $50,000（用于燃油、维修或购置小型机）</p>
+          <p class="catalog-meta">贷款 $50,000（用于燃油、维修或支线补强，5 趟内免逾期）</p>
           <button class="btn-action btn-green" id="loan-50k" type="button">申请 +$50,000</button>
         </div>
         <div class="catalog-card">
           <h4>机队扩充贷</h4>
-          <p class="catalog-meta">贷款 $250,000（快速扩张大型宽体机队）</p>
+          <p class="catalog-meta">贷款 $250,000（用于购置中远程干线客机，5 趟内免逾期）</p>
           <button class="btn-action btn-green" id="loan-250k" type="button">申请 +$250,000</button>
         </div>
         <div class="catalog-card">
-          <h4>偿还贷款</h4>
-          <p class="catalog-meta">一次清偿全部未结清贷款，恢复良好信用。</p>
+          <h4>旗舰宽体贷</h4>
+          <p class="catalog-meta">贷款 $600,000（助推购买 747 / 协和等旗舰机，留意 5/15 趟风控线）</p>
+          <button class="btn-action btn-green" id="loan-600k" type="button">申请 +$600,000</button>
+        </div>
+        <div class="catalog-card">
+          <h4>一次全部清偿</h4>
+          <p class="catalog-meta">一次结清全部 ${loans.length} 笔未还贷款及逾期费，解除扣机风险。</p>
           <button class="btn-action ${totalDebt > 0 && state.cash >= totalDebt ? 'btn-gold' : 'btn-gray'}" id="loan-repay" ${totalDebt > 0 && state.cash >= totalDebt ? '' : 'disabled'} type="button">
-            偿还 ${formatMoney(totalDebt)}
+            清偿全部 ${formatMoney(totalDebt)}
           </button>
         </div>
       </div>
+      ${historyHtml}
     </div>
   `);
   c.querySelector('#btn-close-modal').onclick = closeModal;
   c.querySelector('#loan-50k').onclick = () => {
     onTakeLoan(50000);
-    openBankModal(state, onTakeLoan, onRepayLoan);
+    openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne);
   };
   c.querySelector('#loan-250k').onclick = () => {
     onTakeLoan(250000);
-    openBankModal(state, onTakeLoan, onRepayLoan);
+    openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne);
+  };
+  c.querySelector('#loan-600k').onclick = () => {
+    onTakeLoan(600000);
+    openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne);
   };
   c.querySelector('#loan-repay').onclick = () => {
     onRepayLoan();
-    openBankModal(state, onTakeLoan, onRepayLoan);
+    openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne);
+  };
+  c.querySelectorAll('[data-repay-id]').forEach(btn => {
+    btn.onclick = () => {
+      if (onRepayOne) onRepayOne(btn.dataset.repayId);
+      else onRepayLoan();
+      openBankModal(state, onTakeLoan, onRepayLoan, onRepayOne);
+    };
+  });
+}
+
+function openBankNoticeModal(notices, onClose) {
+  const c = showModal(`
+    <div class="modal-header red">
+      <span>🚨 银行信贷逾期处置通知</span>
+    </div>
+    <div class="modal-body">
+      <p style="font-size:14px;font-weight:800;color:#0f172a;margin-bottom:12px;">
+        由于贷款超出约定飞行趟数未结清，航空商业银行已执行资产处置：
+      </p>
+      <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:8px;font-size:13.5px;font-weight:700;color:#b91c1c;background:#fef2f2;padding:14px 16px 14px 30px;border-radius:12px;border:1px solid #fecaca;">
+        ${notices.map(n => `<li>${n}</li>`).join('')}
+      </ul>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-action btn-green" id="btn-bank-notice-ok" type="button">知悉并继续运营</button>
+    </div>
+  `);
+  c.querySelector('#btn-bank-notice-ok').onclick = () => {
+    closeModal();
+    if (onClose) onClose();
   };
 }
 
@@ -8512,6 +8704,109 @@ function switchScreen(name) {
 
 function getPlane(uid) {
   return state.fleet.find(p => p.uid === uid);
+}
+
+function pickBankCollateralPlane(preferKeepUid = null, preferAutoRoute = false) {
+  if (state.fleet.length <= 1) return null;
+  let candidates = state.fleet.filter(p => p.uid !== preferKeepUid);
+  if (candidates.length === 0) candidates = [...state.fleet];
+  if (preferAutoRoute) {
+    const autoPlanes = candidates.filter(p => Boolean(p.autoRoute));
+    if (autoPlanes.length > 0) candidates = autoPlanes;
+  }
+  const unselected = candidates.filter(p => p.uid !== state.selectedPlaneUid);
+  const pool = unselected.length > 0 ? unselected : candidates;
+  return pool[0];
+}
+
+function removePlaneFromFleet(uid) {
+  state.fleet = state.fleet.filter(p => p.uid !== uid);
+  if (!state.fleet.some(p => p.uid === state.selectedPlaneUid) && state.fleet.length > 0) {
+    state.selectedPlaneUid = state.fleet[0].uid;
+  }
+}
+
+function processBankLoanFlightTick(preferKeepUid = null) {
+  if (!state.loans || state.loans.length === 0) return [];
+  const notices = [];
+  if (!Array.isArray(state.bankHistory)) state.bankHistory = [];
+  if (!Array.isArray(state.pendingBankNotices)) state.pendingBankNotices = [];
+
+  for (const loan of state.loans) {
+    loan.flightsElapsed = (loan.flightsElapsed || 0) + 1;
+    const principal = loan.principal ?? loan.amount ?? 0;
+
+    // Stage 1: Over 5 flights unpaid -> +20% overdue fee + seize 1 aircraft
+    if (loan.flightsElapsed > 5 && (loan.overdueStage || 0) < 1) {
+      loan.overdueStage = 1;
+      const fee = Math.round(principal * 0.20);
+      loan.overdueFee = (loan.overdueFee || 0) + fee;
+      loan.amount = principal + loan.overdueFee;
+
+      const seized = pickBankCollateralPlane(preferKeepUid, false);
+      if (seized) {
+        const sm = AIRCRAFT_MODELS[seized.modelId];
+        removePlaneFromFleet(seized.uid);
+        const msg = `逾期超 5 趟：贷款加收 +20% 逾期费 ${formatMoney(fee)}（现欠 ${formatMoney(loan.amount)}），并扣押 1 架飞机（${sm.name} ${seized.tail}）！`;
+        notices.push(msg);
+        state.bankHistory.push(msg);
+      } else {
+        const msg = `逾期超 5 趟：贷款加收 +20% 逾期费 ${formatMoney(fee)}（现欠 ${formatMoney(loan.amount)}）；仅剩 1 架维持最低运营暂免扣押。`;
+        notices.push(msg);
+        state.bankHistory.push(msg);
+      }
+    }
+
+    // Stage 2: Over 15 flights (incl. auto-route) unpaid -> sell aircraft at catalog sale price (model.price)
+    if (loan.flightsElapsed > 15 && (loan.overdueStage || 0) < 2) {
+      loan.overdueStage = 2;
+      while (loan.amount > 0 && state.fleet.length > 1) {
+        const target = pickBankCollateralPlane(preferKeepUid, true);
+        if (!target) break;
+        const tm = AIRCRAFT_MODELS[target.modelId];
+        const salePrice = tm.price;
+        const paid = Math.min(loan.amount, salePrice);
+        loan.amount -= paid;
+        const excess = salePrice - paid;
+        if (excess > 0) state.cash += excess;
+        const wasAuto = Boolean(target.autoRoute);
+        removePlaneFromFleet(target.uid);
+        const msg = `逾期超 15 趟：按售价 ${formatMoney(salePrice)} 强制卖出${wasAuto ? '自动飞行中飞机 ' : ''}${tm.name} ${target.tail}，抵扣欠款 ${formatMoney(paid)}${excess > 0 ? `，余款 ${formatMoney(excess)} 已退回公司资金` : ''}！`;
+        notices.push(msg);
+        state.bankHistory.push(msg);
+      }
+      if (loan.amount > 0 && state.fleet.length === 1 && state.cash > 0) {
+        const cashDeduct = Math.min(state.cash, loan.amount);
+        state.cash -= cashDeduct;
+        loan.amount -= cashDeduct;
+        const msg = `逾期超 15 趟：从公司账户划扣 ${formatMoney(cashDeduct)} 偿还剩余贷款。`;
+        notices.push(msg);
+        state.bankHistory.push(msg);
+      }
+    }
+  }
+
+  state.loans = state.loans.filter(l => l.amount > 0);
+  state.bankHistory = state.bankHistory.slice(-15);
+  if (notices.length > 0) {
+    state.pendingBankNotices.push(...notices);
+    sound.playWarning();
+  }
+  saveState(state);
+  if (currentScreen === 'ops') {
+    refreshOps();
+  }
+  return notices;
+}
+
+function flushBankNoticesIfSafe() {
+  if (currentScreen !== 'ops') return;
+  if (!state.pendingBankNotices || state.pendingBankNotices.length === 0) return;
+  const overlay = document.getElementById('modal-overlay');
+  if (overlay && !overlay.classList.contains('hidden')) return;
+  const toShow = state.pendingBankNotices.splice(0, state.pendingBankNotices.length);
+  saveState(state);
+  openBankNoticeModal(toShow, () => refreshOps());
 }
 
 // =======================
@@ -9169,6 +9464,7 @@ function handleFlightEnd(sim) {
     }
   }
 
+  processBankLoanFlightTick(plane ? plane.uid : null);
   saveState(state);
 
   openSettlementModal(
@@ -9180,6 +9476,7 @@ function handleFlightEnd(sim) {
       sound.stopAllLoops();
       switchScreen('ops');
       refreshOps();
+      flushBankNoticesIfSafe();
     },
     () => {
       state.cash += settlement.salvageValue;
@@ -9340,7 +9637,14 @@ function initEventHandlers() {
           state,
           (amt) => {
             state.cash += amt;
-            state.loans.push({ amount: amt });
+            state.loans.push({
+              id: `loan_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+              principal: amt,
+              overdueFee: 0,
+              amount: amt,
+              flightsElapsed: 0,
+              overdueStage: 0
+            });
             sound.playSuccess();
             saveState(state);
             refreshOps();
@@ -9350,6 +9654,17 @@ function initEventHandlers() {
             if (state.cash < debt || debt <= 0) return;
             state.cash -= debt;
             state.loans = [];
+            sound.playSuccess();
+            saveState(state);
+            refreshOps();
+          },
+          (loanId) => {
+            const idx = state.loans.findIndex(l => l.id === loanId);
+            if (idx < 0) return;
+            const loan = state.loans[idx];
+            if (state.cash < loan.amount) return;
+            state.cash -= loan.amount;
+            state.loans.splice(idx, 1);
             sound.playSuccess();
             saveState(state);
             refreshOps();
@@ -9630,10 +9945,10 @@ function tick(now) {
     const dt = Math.max(0, Math.min(0.1, (now - lastTick) / 1000));
     lastTick = now;
 
-    // Passive auto-route income tick
+    // Passive auto-route income tick (counts as flights for bank loan repayment schedule!)
     let autoEarned = false;
-    for (const plane of state.fleet) {
-      if (plane.autoRoute) {
+    for (const plane of [...state.fleet]) {
+      if (plane.autoRoute && state.fleet.includes(plane)) {
         plane.autoRoute.timer += dt;
         if (plane.autoRoute.timer >= 20) {
           plane.autoRoute.timer = 0;
@@ -9642,13 +9957,17 @@ function tick(now) {
           state.cash += profit;
           plane.flights += 1;
           plane.passengersCarried += Math.round(m.seats * 0.65);
+          processBankLoanFlightTick(plane.uid);
           autoEarned = true;
         }
       }
     }
     if (autoEarned) {
       saveState(state);
-      if (currentScreen === 'ops') refreshOps();
+      if (currentScreen === 'ops') {
+        refreshOps();
+        flushBankNoticesIfSafe();
+      }
     }
 
     if (currentScreen === 'workshop' && activeWorkshopPlaneUid) {
@@ -9679,6 +9998,7 @@ function tick(now) {
 
 initEventHandlers();
 refreshOps();
+flushBankNoticesIfSafe();
 requestAnimationFrame(tick);
 
 </script>
